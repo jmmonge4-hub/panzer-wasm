@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Panzer Wasm — Estrategia Táctica</title>
+  <style>
+    :root {
+      --bg: #121518;
+      --panel: #1a1f24;
+      --panel-border: #2c353d;
+      --text: #e6eaee;
+      --muted: #8e9ba8;
+      --allies: #4e9a62;
+      --axis: #c86446;
+      --accent: #d9a441;
+      --danger: #e05252;
+      --info: #4b9ce2;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+    }
+
+    #board-container {
+      flex: 1;
+      position: relative;
+      background: radial-gradient(circle at center, #1b2126 0%, #0f1316 100%);
+      overflow: hidden;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+
+    #victory-banner {
+      display: none;
+      position: absolute;
+      top: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(18, 21, 24, 0.94);
+      border: 2px solid var(--accent);
+      color: var(--accent);
+      padding: 12px 24px;
+      border-radius: 8px;
+      font-size: 1.1rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+      pointer-events: none;
+    }
+
+    #hud {
+      width: 310px;
+      background: var(--panel);
+      border-left: 1px solid var(--panel-border);
+      display: flex;
+      flex-direction: column;
+      padding: 16px;
+      gap: 14px;
+      overflow-y: auto;
+    }
+
+    .brand {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      border-bottom: 1px solid var(--panel-border);
+      padding-bottom: 10px;
+    }
+
+    .brand h1 {
+      font-size: 1.15rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+
+    .brand span {
+      font-size: 0.72rem;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+
+    .card {
+      background: #14181c;
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+
+    .card-title {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    .turn-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .turn-num {
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+
+    .faction-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .faction-allies {
+      background: rgba(78, 154, 98, 0.22);
+      color: #7ee098;
+      border: 1px solid var(--allies);
+    }
+
+    .faction-axis {
+      background: rgba(200, 100, 70, 0.22);
+      color: #f49b80;
+      border: 1px solid var(--axis);
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    button {
+      flex: 1;
+      padding: 9px 12px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      font-weight: 600;
+      font-size: 0.85rem;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s;
+    }
+
+    button:active {
+      transform: translateY(1px);
+    }
+
+    #btn-end-turn {
+      background: var(--accent);
+      color: #161410;
+    }
+
+    #btn-end-turn:hover {
+      background: #e5b557;
+    }
+
+    #btn-reset {
+      background: #242b33;
+      color: var(--text);
+      border-color: var(--panel-border);
+      flex: 0 0 auto;
+    }
+
+    #btn-reset:hover {
+      background: #2f3842;
+    }
+
+    .ammo-toggle {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .ammo-btn {
+      background: #1b2128;
+      color: var(--muted);
+      border: 1px solid #2b353f;
+      padding: 7px 8px;
+      font-size: 0.78rem;
+      border-radius: 6px;
+      text-align: center;
+    }
+
+    .ammo-btn.active-ap {
+      background: rgba(75, 156, 226, 0.22);
+      color: #a8d5ff;
+      border-color: var(--info);
+    }
+
+    .ammo-btn.active-he {
+      background: rgba(224, 118, 60, 0.24);
+      color: #ffb88c;
+      border-color: #e0763c;
+    }
+
+    .unit-name {
+      font-size: 1rem;
+      font-weight: 700;
+      margin-bottom: 2px;
+    }
+
+    .unit-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+
+    .stat-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .stat-box {
+      background: #1b2128;
+      border: 1px solid #262f37;
+      border-radius: 6px;
+      padding: 7px 9px;
+    }
+
+    .stat-label {
+      font-size: 0.68rem;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+
+    .stat-val {
+      font-size: 0.92rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .armor-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .armor-cell {
+      background: #1b2128;
+      border: 1px solid #262f37;
+      border-radius: 6px;
+      padding: 6px;
+      text-align: center;
+    }
+
+    .armor-cell span {
+      display: block;
+      font-size: 0.66rem;
+      color: var(--muted);
+    }
+
+    .armor-cell strong {
+      font-size: 0.88rem;
+      color: var(--text);
+    }
+
+    .muted-hint {
+      font-size: 0.8rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    #log-card {
+      flex: 1;
+      min-height: 160px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #combat-log {
+      list-style: none;
+      overflow-y: auto;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.78rem;
+      line-height: 1.35;
+    }
+
+    #combat-log li {
+      padding: 6px 8px;
+      border-radius: 5px;
+      background: #1a2026;
+      border-left: 3px solid var(--panel-border);
+    }
+
+    #combat-log li.hit {
+      border-left-color: var(--danger);
+    }
+
+    #combat-log li.ricochet {
+      border-left-color: var(--accent);
+    }
+
+    #combat-log li.destroy {
+      border-left-color: #ff7b47;
+      background: rgba(224, 82, 82, 0.14);
+      font-weight: 600;
+    }
+
+    #combat-log li.turn {
+      border-left-color: var(--info);
+      color: #b7d7f4;
+    }
+
+    .legend {
+      font-size: 0.72rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 4px;
+    }
+
+    .legend span {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body>
+  <div id="board-container">
+    <canvas id="game-canvas"></canvas>
+    <div id="victory-banner"></div>
+  </div>
+
+  <aside id="hud">
+    <div class="brand">
+      <h1>Panzer Wasm</h1>
+      <span>Rust + Canvas</span>
+    </div>
+
+    <section class="card">
+      <div class="card-title">Control de Turno</div>
+      <div class="turn-row">
+        <div class="turn-num" id="turn-label">Turno 1</div>
+        <div class="faction-pill faction-allies" id="faction-badge">Aliados</div>
+      </div>
+      <div class="btn-row">
+        <button id="btn-end-turn">Fin de Turno</button>
+        <button id="btn-reset" title="Reiniciar partida">↺</button>
+      </div>
+      <div class="ammo-toggle" role="group" aria-label="Tipo de munición">
+        <button id="btn-ammo-ap" class="ammo-btn active-ap" title="Perforante: alta penetración, puede rebotar (Tecla 1)">[1] AP Perforante</button>
+        <button id="btn-ammo-he" class="ammo-btn" title="Alto Explosivo: no rebota, daño seguro (Tecla 2)">[2] HE Explosiva</button>
+      </div>
+    </section>
+
+    <section class="card" id="unit-card">
+      <div class="card-title">Unidad Seleccionada</div>
+      <div id="unit-details" class="muted-hint">
+        Haz clic en un tanque de la facción activa para ver sus datos, mover (azul) o disparar (rojo, coste 2 AP).
+      </div>
+    </section>
+
+    <section class="card" id="log-card">
+      <div class="card-title">Registro Táctico</div>
+      <ul id="combat-log"></ul>
+    </section>
+
+    <div class="legend">
+      <span><i class="dot" style="background:#5a6b47"></i>Llanura (1 AP)</span>
+      <span><i class="dot" style="background:#2d5235"></i>Bosque (2 AP, +15mm)</span>
+      <span><i class="dot" style="background:#7d6847"></i>Colina (2 AP, +10mm)</span>
+      <span><i class="dot" style="background:#2a5678"></i>Agua</span>
+    </div>
+  </aside>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

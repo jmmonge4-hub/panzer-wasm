@@ -1,0 +1,742 @@
+use crate::combat::{
+    compute_effective_armor, compute_hit_zone, is_oblique_angle, resolve_shot, AmmoType, HitZone,
+};
+use crate::hex::Hex;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
+pub const MAP_WIDTH: i32 = 12;
+pub const MAP_HEIGHT: i32 = 10;
+pub const FIRE_AP_COST: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Terrain {
+    Plains,
+    Forest,
+    Hill,
+    Water,
+}
+
+impl Terrain {
+    pub fn move_cost(self) -> Option<u8> {
+        match self {
+            Terrain::Plains => Some(1),
+            Terrain::Forest => Some(2),
+            Terrain::Hill => Some(2),
+            Terrain::Water => None,
+        }
+    }
+
+    pub fn cover_bonus(self) -> u16 {
+        match self {
+            Terrain::Forest => 15,
+            Terrain::Hill => 10,
+            Terrain::Plains | Terrain::Water => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Faction {
+    Allies,
+    Axis,
+}
+
+impl Faction {
+    pub fn opposite(self) -> Self {
+        match self {
+            Faction::Allies => Faction::Axis,
+            Faction::Axis => Faction::Allies,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Tank {
+    pub id: u32,
+    pub name: String,
+    pub faction: Faction,
+    pub pos: Hex,
+    pub hull_facing: u8,
+    pub turret_facing: u8,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub ap: u8,
+    pub max_ap: u8,
+    /// [Frontal, Lateral, Trasero] en mm
+    pub armor: [u16; 3],
+    pub penetration: u16,
+    pub attack_range: u32,
+    pub vision_range: u32,
+    pub base_damage: i32,
+}
+
+impl Tank {
+    pub fn is_alive(&self) -> bool {
+        self.hp > 0
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TileSnapshot {
+    pub q: i32,
+    pub r: i32,
+    pub terrain: Terrain,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GameSnapshot {
+    pub width: i32,
+    pub height: i32,
+    pub turn: u32,
+    pub active_faction: Faction,
+    pub winner: Option<Faction>,
+    pub tiles: Vec<TileSnapshot>,
+    pub visible_hexes: Vec<Hex>,
+    pub units: Vec<Tank>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ReachableHex {
+    pub q: i32,
+    pub r: i32,
+    pub cost: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttackTargetInfo {
+    pub unit_id: u32,
+    pub q: i32,
+    pub r: i32,
+    pub distance: u32,
+    pub hit_zone: HitZone,
+    pub effective_armor: u16,
+    pub oblique: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum GameEvent {
+    UnitMoved {
+        unit_id: u32,
+        path: Vec<Hex>,
+        hull_facing: u8,
+        ap_left: u8,
+    },
+    ShotFired {
+        attacker_id: u32,
+        target_id: u32,
+        ammo: AmmoType,
+        from: Hex,
+        to: Hex,
+        hit_zone: HitZone,
+        effective_armor: u16,
+        effective_penetration: u16,
+        penetrated: bool,
+        ricochet_by_angle: bool,
+        damage: i32,
+        target_hp_after: i32,
+        attacker_turret_facing: u8,
+        message: String,
+    },
+    UnitDestroyed {
+        unit_id: u32,
+        pos: Hex,
+        name: String,
+    },
+    TurnChanged {
+        turn: u32,
+        active_faction: Faction,
+    },
+    GameOver {
+        winner: Faction,
+    },
+}
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct PathNode {
+    cost: u8,
+    hex: Hex,
+}
+
+impl Ord for PathNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.cost.cmp(&self.cost)
+    }
+}
+
+impl PartialOrd for PathNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub struct GameState {
+    pub width: i32,
+    pub height: i32,
+    pub tiles: HashMap<Hex, Terrain>,
+    pub tile_order: Vec<Hex>,
+    pub units: Vec<Tank>,
+    pub turn: u32,
+    pub active_faction: Faction,
+    pub winner: Option<Faction>,
+    pub rng: ChaCha8Rng,
+}
+
+impl GameState {
+    pub fn new(seed: u64) -> Self {
+        let mut tiles = HashMap::new();
+        let mut tile_order = Vec::with_capacity((MAP_WIDTH * MAP_HEIGHT) as usize);
+
+        for row in 0..MAP_HEIGHT {
+            for col in 0..MAP_WIDTH {
+                let hex = Hex::from_offset(col, row);
+                let terrain = initial_terrain(col, row);
+                tiles.insert(hex, terrain);
+                tile_order.push(hex);
+            }
+        }
+
+        let units = vec![
+            // Aliados (flanco izquierdo, mirando al Este = 0)
+            Tank {
+                id: 1,
+                name: "M4 Sherman".to_string(),
+                faction: Faction::Allies,
+                pos: Hex::from_offset(1, 2),
+                hull_facing: 0,
+                turret_facing: 0,
+                hp: 100,
+                max_hp: 100,
+                ap: 4,
+                max_ap: 4,
+                armor: [76, 38, 38],
+                penetration: 108,
+                attack_range: 4,
+                vision_range: 5,
+                base_damage: 35,
+            },
+            Tank {
+                id: 2,
+                name: "M4A3E8 Easy Eight".to_string(),
+                faction: Faction::Allies,
+                pos: Hex::from_offset(1, 5),
+                hull_facing: 0,
+                turret_facing: 0,
+                hp: 105,
+                max_hp: 105,
+                ap: 4,
+                max_ap: 4,
+                armor: [82, 45, 38],
+                penetration: 125,
+                attack_range: 5,
+                vision_range: 5,
+                base_damage: 40,
+            },
+            Tank {
+                id: 3,
+                name: "M10 Wolverine".to_string(),
+                faction: Faction::Allies,
+                pos: Hex::from_offset(1, 8),
+                hull_facing: 0,
+                turret_facing: 0,
+                hp: 80,
+                max_hp: 80,
+                ap: 5,
+                max_ap: 5,
+                armor: [50, 25, 20],
+                penetration: 135,
+                attack_range: 5,
+                vision_range: 6,
+                base_damage: 42,
+            },
+            // Eje (flanco derecho, mirando al Oeste = 3)
+            Tank {
+                id: 4,
+                name: "Panzer IV Ausf. H".to_string(),
+                faction: Faction::Axis,
+                pos: Hex::from_offset(10, 2),
+                hull_facing: 3,
+                turret_facing: 3,
+                hp: 95,
+                max_hp: 95,
+                ap: 4,
+                max_ap: 4,
+                armor: [80, 35, 25],
+                penetration: 115,
+                attack_range: 4,
+                vision_range: 5,
+                base_damage: 36,
+            },
+            Tank {
+                id: 5,
+                name: "Tiger I Ausf. E".to_string(),
+                faction: Faction::Axis,
+                pos: Hex::from_offset(10, 5),
+                hull_facing: 3,
+                turret_facing: 3,
+                hp: 140,
+                max_hp: 140,
+                ap: 3,
+                max_ap: 3,
+                armor: [110, 80, 60],
+                penetration: 145,
+                attack_range: 5,
+                vision_range: 5,
+                base_damage: 48,
+            },
+            Tank {
+                id: 6,
+                name: "Panzer IV Ausf. G".to_string(),
+                faction: Faction::Axis,
+                pos: Hex::from_offset(10, 8),
+                hull_facing: 3,
+                turret_facing: 3,
+                hp: 90,
+                max_hp: 90,
+                ap: 4,
+                max_ap: 4,
+                armor: [70, 35, 25],
+                penetration: 110,
+                attack_range: 4,
+                vision_range: 5,
+                base_damage: 34,
+            },
+        ];
+
+        Self {
+            width: MAP_WIDTH,
+            height: MAP_HEIGHT,
+            tiles,
+            tile_order,
+            units,
+            turn: 1,
+            active_faction: Faction::Allies,
+            winner: None,
+            rng: ChaCha8Rng::seed_from_u64(seed),
+        }
+    }
+
+    /// Comprueba si existe Línea de Visión (LoS) limpia entre `from` y `to`.
+    /// - Los hexágonos intermedios de Bosque siempre bloquean LoS.
+    /// - Los hexágonos intermedios de Colina bloquean LoS salvo que origen o destino estén en Colina.
+    pub fn has_line_of_sight(&self, from: Hex, to: Hex) -> bool {
+        let line = from.line_to(to);
+        if line.len() <= 2 {
+            return true;
+        }
+        let from_on_hill = self.tiles.get(&from) == Some(&Terrain::Hill);
+        let to_on_hill = self.tiles.get(&to) == Some(&Terrain::Hill);
+
+        for &hex in &line[1..line.len() - 1] {
+            match self.tiles.get(&hex) {
+                Some(Terrain::Forest) => return false,
+                Some(Terrain::Hill) if !from_on_hill && !to_on_hill => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Devuelve el conjunto de hexágonos visibles por la facción dada (Niebla de Guerra).
+    pub fn compute_visible_hexes(&self, faction: Faction) -> HashSet<Hex> {
+        let mut visible = HashSet::new();
+        for unit in &self.units {
+            if !unit.is_alive() || unit.faction != faction {
+                continue;
+            }
+            let hill_bonus = if self.tiles.get(&unit.pos) == Some(&Terrain::Hill) {
+                1
+            } else {
+                0
+            };
+            let range = unit.vision_range + hill_bonus;
+            for &hex in &self.tile_order {
+                if unit.pos.distance(hex) <= range && self.has_line_of_sight(unit.pos, hex) {
+                    visible.insert(hex);
+                }
+            }
+        }
+        visible
+    }
+
+    pub fn snapshot(&self) -> GameSnapshot {
+        let tiles = self
+            .tile_order
+            .iter()
+            .map(|&hex| TileSnapshot {
+                q: hex.q,
+                r: hex.r,
+                terrain: self.tiles[&hex],
+            })
+            .collect();
+
+        // Si ya hay ganador, revelar todo el tablero
+        let visible_set = if self.winner.is_some() {
+            self.tile_order.iter().copied().collect::<HashSet<Hex>>()
+        } else {
+            self.compute_visible_hexes(self.active_faction)
+        };
+
+        // Ocultar unidades enemigas vivas fuera de la Niebla de Guerra
+        let units = self
+            .units
+            .iter()
+            .filter(|u| {
+                u.faction == self.active_faction || !u.is_alive() || visible_set.contains(&u.pos)
+            })
+            .cloned()
+            .collect();
+
+        let visible_hexes = visible_set.into_iter().collect();
+
+        GameSnapshot {
+            width: self.width,
+            height: self.height,
+            turn: self.turn,
+            active_faction: self.active_faction,
+            winner: self.winner,
+            tiles,
+            visible_hexes,
+            units,
+        }
+    }
+
+    fn is_occupied_by_other(&self, hex: Hex, moving_unit_id: u32) -> bool {
+        self.units
+            .iter()
+            .any(|u| u.is_alive() && u.id != moving_unit_id && u.pos == hex)
+    }
+
+    /// Calcula mapa de distancias mínimas (Dijkstra) y predecesores para una unidad.
+    fn dijkstra(&self, unit: &Tank) -> (HashMap<Hex, u8>, HashMap<Hex, Hex>) {
+        let mut costs: HashMap<Hex, u8> = HashMap::new();
+        let mut prev: HashMap<Hex, Hex> = HashMap::new();
+        let mut heap = BinaryHeap::new();
+
+        costs.insert(unit.pos, 0);
+        heap.push(PathNode {
+            cost: 0,
+            hex: unit.pos,
+        });
+
+        while let Some(PathNode { cost, hex }) = heap.pop() {
+            if cost > *costs.get(&hex).unwrap_or(&u8::MAX) {
+                continue;
+            }
+            for neighbor in hex.neighbors() {
+                let Some(&terrain) = self.tiles.get(&neighbor) else {
+                    continue;
+                };
+                let Some(step_cost) = terrain.move_cost() else {
+                    continue;
+                };
+                if self.is_occupied_by_other(neighbor, unit.id) {
+                    continue;
+                }
+                let next_cost = cost.saturating_add(step_cost);
+                if next_cost <= unit.ap && next_cost < *costs.get(&neighbor).unwrap_or(&u8::MAX) {
+                    costs.insert(neighbor, next_cost);
+                    prev.insert(neighbor, hex);
+                    heap.push(PathNode {
+                        cost: next_cost,
+                        hex: neighbor,
+                    });
+                }
+            }
+        }
+
+        (costs, prev)
+    }
+
+    pub fn get_reachable_hexes(&self, unit_id: u32) -> Vec<ReachableHex> {
+        if self.winner.is_some() {
+            return Vec::new();
+        }
+        let Some(unit) = self.units.iter().find(|u| u.id == unit_id && u.is_alive()) else {
+            return Vec::new();
+        };
+        if unit.faction != self.active_faction || unit.ap == 0 {
+            return Vec::new();
+        }
+
+        let (costs, _) = self.dijkstra(unit);
+        costs
+            .into_iter()
+            .filter(|(hex, cost)| *hex != unit.pos && *cost > 0)
+            .map(|(hex, cost)| ReachableHex {
+                q: hex.q,
+                r: hex.r,
+                cost,
+            })
+            .collect()
+    }
+
+    pub fn get_attackable_units(&self, unit_id: u32) -> Vec<AttackTargetInfo> {
+        if self.winner.is_some() {
+            return Vec::new();
+        }
+        let Some(attacker) = self.units.iter().find(|u| u.id == unit_id && u.is_alive()) else {
+            return Vec::new();
+        };
+        if attacker.faction != self.active_faction || attacker.ap < FIRE_AP_COST {
+            return Vec::new();
+        }
+
+        let visible = self.compute_visible_hexes(self.active_faction);
+
+        self.units
+            .iter()
+            .filter(|t| t.is_alive() && t.faction != attacker.faction)
+            .filter_map(|target| {
+                let dist = attacker.pos.distance(target.pos);
+                if dist == 0 || dist > attacker.attack_range {
+                    return None;
+                }
+                if !visible.contains(&target.pos) || !self.has_line_of_sight(attacker.pos, target.pos)
+                {
+                    return None;
+                }
+                let terrain = self.tiles.get(&target.pos).copied().unwrap_or(Terrain::Plains);
+                let hit_zone = compute_hit_zone(attacker.pos, target.pos, target.hull_facing);
+                let effective_armor = compute_effective_armor(target, hit_zone, terrain);
+                let oblique = is_oblique_angle(attacker.pos, target.pos, target.hull_facing);
+                Some(AttackTargetInfo {
+                    unit_id: target.id,
+                    q: target.pos.q,
+                    r: target.pos.r,
+                    distance: dist,
+                    hit_zone,
+                    effective_armor,
+                    oblique,
+                })
+            })
+            .collect()
+    }
+
+    pub fn move_unit(&mut self, unit_id: u32, target: Hex) -> Vec<GameEvent> {
+        if self.winner.is_some() {
+            return Vec::new();
+        }
+        let Some(unit_idx) = self
+            .units
+            .iter()
+            .position(|u| u.id == unit_id && u.is_alive() && u.faction == self.active_faction)
+        else {
+            return Vec::new();
+        };
+
+        let unit_clone = self.units[unit_idx].clone();
+        if target == unit_clone.pos {
+            return Vec::new();
+        }
+
+        let (costs, prev) = self.dijkstra(&unit_clone);
+        let Some(&total_cost) = costs.get(&target) else {
+            return Vec::new();
+        };
+
+        let mut path = Vec::new();
+        let mut curr = target;
+        path.push(curr);
+        while let Some(&p) = prev.get(&curr) {
+            path.push(p);
+            curr = p;
+        }
+        path.reverse();
+
+        let new_facing = if path.len() >= 2 {
+            path[path.len() - 2].direction_to(path[path.len() - 1])
+        } else {
+            unit_clone.hull_facing
+        };
+
+        let unit = &mut self.units[unit_idx];
+        unit.pos = target;
+        unit.hull_facing = new_facing;
+        unit.turret_facing = new_facing;
+        unit.ap = unit.ap.saturating_sub(total_cost);
+
+        vec![GameEvent::UnitMoved {
+            unit_id,
+            path,
+            hull_facing: new_facing,
+            ap_left: unit.ap,
+        }]
+    }
+
+    pub fn fire_at(&mut self, attacker_id: u32, target_id: u32, ammo: AmmoType) -> Vec<GameEvent> {
+        if self.winner.is_some() {
+            return Vec::new();
+        }
+        let Some(attacker_idx) = self.units.iter().position(|u| {
+            u.id == attacker_id && u.is_alive() && u.faction == self.active_faction
+        }) else {
+            return Vec::new();
+        };
+        let Some(target_idx) = self.units.iter().position(|u| {
+            u.id == target_id && u.is_alive() && u.faction != self.active_faction
+        }) else {
+            return Vec::new();
+        };
+
+        let attacker = self.units[attacker_idx].clone();
+        let target = self.units[target_idx].clone();
+
+        if attacker.ap < FIRE_AP_COST {
+            return Vec::new();
+        }
+        let dist = attacker.pos.distance(target.pos);
+        if dist == 0 || dist > attacker.attack_range {
+            return Vec::new();
+        }
+        if !self.has_line_of_sight(attacker.pos, target.pos) {
+            return Vec::new();
+        }
+
+        let target_terrain = self
+            .tiles
+            .get(&target.pos)
+            .copied()
+            .unwrap_or(Terrain::Plains);
+        let outcome = resolve_shot(&attacker, &target, target_terrain, ammo, &mut self.rng);
+
+        let turret_dir = attacker.pos.direction_to(target.pos);
+        self.units[attacker_idx].turret_facing = turret_dir;
+        self.units[attacker_idx].ap = self.units[attacker_idx].ap.saturating_sub(FIRE_AP_COST);
+
+        let new_hp = (self.units[target_idx].hp - outcome.damage).max(0);
+        self.units[target_idx].hp = new_hp;
+
+        let mut events = vec![GameEvent::ShotFired {
+            attacker_id,
+            target_id,
+            ammo: outcome.ammo,
+            from: attacker.pos,
+            to: target.pos,
+            hit_zone: outcome.hit_zone,
+            effective_armor: outcome.effective_armor,
+            effective_penetration: outcome.effective_penetration,
+            penetrated: outcome.penetrated,
+            ricochet_by_angle: outcome.ricochet_by_angle,
+            damage: outcome.damage,
+            target_hp_after: new_hp,
+            attacker_turret_facing: turret_dir,
+            message: outcome.message,
+        }];
+
+        if new_hp == 0 {
+            events.push(GameEvent::UnitDestroyed {
+                unit_id: target.id,
+                pos: target.pos,
+                name: target.name.clone(),
+            });
+
+            let enemy_faction = self.active_faction.opposite();
+            let any_enemy_alive = self
+                .units
+                .iter()
+                .any(|u| u.faction == enemy_faction && u.is_alive());
+            if !any_enemy_alive {
+                self.winner = Some(self.active_faction);
+                events.push(GameEvent::GameOver {
+                    winner: self.active_faction,
+                });
+            }
+        }
+
+        events
+    }
+
+    pub fn end_turn(&mut self) -> Vec<GameEvent> {
+        if self.winner.is_some() {
+            return Vec::new();
+        }
+
+        let next_faction = self.active_faction.opposite();
+        if next_faction == Faction::Allies {
+            self.turn += 1;
+        }
+        self.active_faction = next_faction;
+
+        for unit in &mut self.units {
+            if unit.is_alive() && unit.faction == self.active_faction {
+                unit.ap = unit.max_ap;
+            }
+        }
+
+        vec![GameEvent::TurnChanged {
+            turn: self.turn,
+            active_faction: self.active_faction,
+        }]
+    }
+}
+
+/// Mapa táctico 12x10 con bosques de flanqueo, colinas centrales y un lago/río.
+fn initial_terrain(col: i32, row: i32) -> Terrain {
+    match (col, row) {
+        (5, 4) | (6, 4) | (6, 5) => Terrain::Water,
+        (5, 9) | (6, 9) => Terrain::Water,
+        (5, 2) | (6, 2) | (5, 3) => Terrain::Hill,
+        (4, 6) | (5, 6) | (7, 6) => Terrain::Hill,
+        (3, 1) | (4, 1) | (3, 2) => Terrain::Forest,
+        (8, 1) | (7, 2) | (8, 2) => Terrain::Forest,
+        (3, 7) | (4, 7) | (3, 8) => Terrain::Forest,
+        (8, 7) | (8, 8) | (7, 8) => Terrain::Forest,
+        (4, 4) | (7, 4) => Terrain::Forest,
+        _ => Terrain::Plains,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_movement_and_ap() {
+        let mut state = GameState::new(42);
+        let reachable = state.get_reachable_hexes(1);
+        assert!(!reachable.is_empty());
+
+        let dest = reachable[0];
+        let events = state.move_unit(1, Hex::new(dest.q, dest.r));
+        assert_eq!(events.len(), 1);
+        assert!(matches!(events[0], GameEvent::UnitMoved { .. }));
+    }
+
+    #[test]
+    fn test_deterministic_combat_and_he() {
+        let mut s1 = GameState::new(12345);
+        let mut s2 = GameState::new(12345);
+        // Colocar atacante en campo abierto frente al objetivo (sin bosque intermedio)
+        s1.units[0].pos = Hex::from_offset(8, 5);
+        s2.units[0].pos = Hex::from_offset(8, 5);
+
+        let e1 = s1.fire_at(1, 5, AmmoType::AP);
+        let e2 = s2.fire_at(1, 5, AmmoType::AP);
+        assert_eq!(format!("{:?}", e1), format!("{:?}", e2));
+
+        // HE siempre inflige daño incluso al blindaje frontal del Tiger I
+        let he_events = s1.fire_at(1, 5, AmmoType::HE);
+        assert!(!he_events.is_empty());
+        if let GameEvent::ShotFired { damage, .. } = &he_events[0] {
+            assert!(*damage > 0);
+        } else {
+            panic!("Se esperaba ShotFired");
+        }
+    }
+
+    #[test]
+    fn test_forest_blocks_line_of_sight() {
+        let state = GameState::new(42);
+        // (3, 2) es Forest; disparar desde (2, 2) hasta (4, 2) atraviesa (3, 2)
+        let from = Hex::from_offset(2, 2);
+        let to = Hex::from_offset(4, 2);
+        assert!(!state.has_line_of_sight(from, to));
+        // Pero ver dentro del propio bosque adyacente sí funciona
+        assert!(state.has_line_of_sight(from, Hex::from_offset(3, 2)));
+    }
+}

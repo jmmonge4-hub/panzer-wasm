@@ -1,0 +1,12 @@
+# Rust build artifacts
+engine/target/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+
+# Note: web/pkg/ is intentionally NOT ignored so Vercel, Render, and GitHub Pages
+# can serve the precompiled Wasm bundle directly on push.
