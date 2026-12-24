@@ -1,4 +1,5 @@
 import init, { GameEngine } from '../pkg/panzer_engine.js';
+import { SoundEffects } from './audio.js';
 import { facingToAngle, hexKey, hexToPixel, pixelToHex } from './hex_math.js';
 import { BattlefieldRenderer } from './renderer.js';
 
@@ -14,16 +15,32 @@ const btnAmmoAp = document.getElementById('btn-ammo-ap');
 const btnAmmoHe = document.getElementById('btn-ammo-he');
 const toggleAi = document.getElementById('toggle-ai');
 const aiStatus = document.getElementById('ai-status');
+const scenarioSelect = document.getElementById('scenario-select');
+const btnMute = document.getElementById('btn-mute');
 
 const renderer = new BattlefieldRenderer(canvas);
+const sfx = new SoundEffects();
 const aiWorker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
 
 let engine = null;
 let snapshot = null;
 let seedCounter = 1944n;
+let currentScenario = 0;
 let aiBusy = false;
 let aiRequestCounter = 0;
 let activeAiRunId = 0;
+
+let matchStats = createEmptyStats();
+
+function createEmptyStats() {
+  return {
+    shots: 0,
+    penetrations: 0,
+    ricochets: 0,
+    damage: 0,
+    destroyed: 0,
+  };
+}
 
 const uiState = {
   selectedUnitId: null,
@@ -167,8 +184,19 @@ function updateHud() {
 
   if (snapshot.winner) {
     const winnerEs = snapshot.winner === 'Allies' ? 'LOS ALIADOS' : 'EL EJE';
-    victoryBanner.textContent = `VICTORIA PARA ${winnerEs}`;
+    victoryBanner.innerHTML = `
+      <h2>VICTORIA PARA ${winnerEs}</h2>
+      <div class="victory-stats">
+        <div><span>Turnos</span><strong>${snapshot.turn}</strong></div>
+        <div><span>Disparos</span><strong>${matchStats.shots}</strong></div>
+        <div><span>Impactos / Rebotes</span><strong>${matchStats.penetrations} / ${matchStats.ricochets}</strong></div>
+        <div><span>Daño total</span><strong>${matchStats.damage} HP</strong></div>
+      </div>
+      <button id="btn-play-again" style="width:100%;background:var(--accent);color:#161410;">Jugar de nuevo</button>
+    `;
     victoryBanner.style.display = 'block';
+    const btnAgain = document.getElementById('btn-play-again');
+    if (btnAgain) btnAgain.onclick = () => restartMatch();
   } else {
     victoryBanner.style.display = 'none';
   }
@@ -177,11 +205,12 @@ function updateHud() {
   if (!unit) {
     unitDetails.className = 'muted-hint';
     unitDetails.textContent =
-      'Haz clic en un tanque de la facción activa para mover (azul) o disparar a enemigos en rango (rojo, coste 2 AP).';
+      'Haz clic en un tanque de la facción activa para mover (azul), girar chasis (Q/E, 1 AP) o disparar (rojo, 2 AP).';
     return;
   }
 
   const factionText = unit.faction === 'Allies' ? 'Aliados' : 'Eje';
+  const canRotate = !aiBusy && !snapshot.winner && unit.faction === snapshot.active_faction && unit.ap >= 1;
   unitDetails.className = '';
   unitDetails.innerHTML = `
     <div class="unit-name">${unit.name}</div>
@@ -202,13 +231,23 @@ function updateHud() {
       <div class="armor-cell"><span>Lateral</span><strong>${unit.armor[1]}</strong></div>
       <div class="armor-cell"><span>Trasero</span><strong>${unit.armor[2]}</strong></div>
     </div>
+    <div class="rotate-row">
+      <button id="btn-rot-left" class="rotate-btn" ${canRotate ? '' : 'disabled'}>↺ Girar [Q] (1 AP)</button>
+      <button id="btn-rot-right" class="rotate-btn" ${canRotate ? '' : 'disabled'}>↻ Girar [E] (1 AP)</button>
+    </div>
   `;
+
+  const btnRotLeft = document.getElementById('btn-rot-left');
+  const btnRotRight = document.getElementById('btn-rot-right');
+  if (btnRotLeft) btnRotLeft.onclick = () => rotateSelected(1);
+  if (btnRotRight) btnRotRight.onclick = () => rotateSelected(-1);
 }
 
 function enqueueEvents(events) {
   const now = performance.now();
   for (const ev of events) {
     if (ev.type === 'UnitMoved') {
+      sfx.playMove();
       const points = ev.path.map((h) =>
         hexToPixel(h.q, h.r, renderer.hexSize, renderer.originX, renderer.originY)
       );
@@ -219,10 +258,28 @@ function enqueueEvents(events) {
         stepMs: 140,
         finalAngle: facingToAngle(ev.hull_facing),
       });
+    } else if (ev.type === 'HullRotated') {
+      sfx.playRotate();
     } else if (ev.type === 'ShotFired') {
+      matchStats.shots += 1;
+      if (ev.penetrated) {
+        matchStats.penetrations += 1;
+        matchStats.damage += ev.damage;
+      } else {
+        matchStats.ricochets += 1;
+      }
+      sfx.playCannon(ev.ammo);
       const from = hexToPixel(ev.from.q, ev.from.r, renderer.hexSize, renderer.originX, renderer.originY);
       const to = hexToPixel(ev.to.q, ev.to.r, renderer.hexSize, renderer.originX, renderer.originY);
       const travelMs = 240;
+
+      setTimeout(() => {
+        if (ev.penetrated) {
+          sfx.playExplosion(ev.ammo === 'HE');
+        } else {
+          sfx.playRicochet();
+        }
+      }, travelMs);
 
       animations.projectiles.push({
         fromX: from.x,
@@ -257,6 +314,8 @@ function enqueueEvents(events) {
 
       addLog(ev.message, ev.penetrated ? 'hit' : 'ricochet');
     } else if (ev.type === 'UnitDestroyed') {
+      matchStats.destroyed += 1;
+      setTimeout(() => sfx.playExplosion(true), 240);
       const pos = hexToPixel(ev.pos.q, ev.pos.r, renderer.hexSize, renderer.originX, renderer.originY);
       animations.bursts.push({
         x: pos.x,
@@ -353,6 +412,29 @@ function handleCanvasClick(event) {
   updateHud();
 }
 
+function rotateSelected(delta) {
+  if (!engine || !snapshot || snapshot.winner || aiBusy || uiState.selectedUnitId == null) return;
+  const events = engine.rotate_hull(uiState.selectedUnitId, delta);
+  if (events && events.length > 0) {
+    refreshSnapshot();
+    enqueueEvents(events);
+  }
+}
+
+function restartMatch() {
+  activeAiRunId += 1;
+  setAiBusy(false);
+  seedCounter += 1n;
+  matchStats = createEmptyStats();
+  engine.reset_scenario(seedCounter, currentScenario);
+  uiState.selectedUnitId = null;
+  combatLog.innerHTML = '';
+  renderer.invalidateTerrainCache();
+  refreshSnapshot();
+  const label = scenarioSelect.options[scenarioSelect.selectedIndex]?.text || 'Batalla';
+  addLog(`${label} — Turno 1 (Aliados).`, 'turn');
+}
+
 function handleCanvasMove(event) {
   if (!snapshot) return;
   const rect = canvas.getBoundingClientRect();
@@ -391,16 +473,16 @@ async function start() {
     }
   });
 
-  btnReset.addEventListener('click', () => {
-    activeAiRunId += 1;
-    setAiBusy(false);
-    seedCounter += 1n;
-    engine.reset(seedCounter);
-    uiState.selectedUnitId = null;
-    combatLog.innerHTML = '';
-    renderer.invalidateTerrainCache();
-    refreshSnapshot();
-    addLog('Nueva partida iniciada — Turno 1 (Aliados).', 'turn');
+  btnReset.addEventListener('click', () => restartMatch());
+
+  scenarioSelect.addEventListener('change', () => {
+    currentScenario = Number(scenarioSelect.value) || 0;
+    restartMatch();
+  });
+
+  btnMute.addEventListener('click', () => {
+    sfx.setMuted(!sfx.muted);
+    btnMute.textContent = sfx.muted ? '🔇' : '🔊';
   });
 
   toggleAi.addEventListener('change', () => {
@@ -416,6 +498,8 @@ async function start() {
   window.addEventListener('keydown', (e) => {
     if (e.key === '1') setAmmo('AP');
     if (e.key === '2') setAmmo('HE');
+    if (e.key === 'q' || e.key === 'Q') rotateSelected(1);
+    if (e.key === 'e' || e.key === 'E') rotateSelected(-1);
   });
 
   requestAnimationFrame(frame);

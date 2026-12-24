@@ -11,6 +11,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 pub const MAP_WIDTH: i32 = 12;
 pub const MAP_HEIGHT: i32 = 10;
 pub const FIRE_AP_COST: u8 = 2;
+pub const ROTATE_AP_COST: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Terrain {
@@ -137,6 +138,11 @@ pub enum GameEvent {
         hull_facing: u8,
         ap_left: u8,
     },
+    HullRotated {
+        unit_id: u32,
+        hull_facing: u8,
+        ap_left: u8,
+    },
     ShotFired {
         attacker_id: u32,
         target_id: u32,
@@ -199,13 +205,17 @@ pub struct GameState {
 
 impl GameState {
     pub fn new(seed: u64) -> Self {
+        Self::new_with_scenario(seed, 0)
+    }
+
+    pub fn new_with_scenario(seed: u64, scenario: u8) -> Self {
         let mut tiles = HashMap::new();
         let mut tile_order = Vec::with_capacity((MAP_WIDTH * MAP_HEIGHT) as usize);
 
         for row in 0..MAP_HEIGHT {
             for col in 0..MAP_WIDTH {
                 let hex = Hex::from_offset(col, row);
-                let terrain = initial_terrain(col, row);
+                let terrain = scenario_terrain(scenario, col, row);
                 tiles.insert(hex, terrain);
                 tile_order.push(hex);
             }
@@ -629,6 +639,32 @@ impl GameState {
         }]
     }
 
+    /// Rota el chasis de un tanque un paso (+1 antihorario o -1 horario) por 1 AP
+    /// para orientar el blindaje frontal sin desplazarse.
+    pub fn rotate_hull(&mut self, unit_id: u32, delta: i8) -> Vec<GameEvent> {
+        if self.winner.is_some() {
+            return Vec::new();
+        }
+        let Some(unit) = self.units.iter_mut().find(|u| {
+            u.id == unit_id
+                && u.is_alive()
+                && u.faction == self.active_faction
+                && u.ap >= ROTATE_AP_COST
+        }) else {
+            return Vec::new();
+        };
+
+        let step = if delta >= 0 { 1i8 } else { -1i8 };
+        unit.hull_facing = (unit.hull_facing as i8 + step).rem_euclid(6) as u8;
+        unit.ap = unit.ap.saturating_sub(ROTATE_AP_COST);
+
+        vec![GameEvent::HullRotated {
+            unit_id,
+            hull_facing: unit.hull_facing,
+            ap_left: unit.ap,
+        }]
+    }
+
     pub fn fire_at(&mut self, attacker_id: u32, target_id: u32, ammo: AmmoType) -> Vec<GameEvent> {
         if self.winner.is_some() {
             return Vec::new();
@@ -736,19 +772,42 @@ impl GameState {
     }
 }
 
-/// Mapa táctico 12x10 con bosques de flanqueo, colinas centrales y un lago/río.
-fn initial_terrain(col: i32, row: i32) -> Terrain {
-    match (col, row) {
-        (5, 4) | (6, 4) | (6, 5) => Terrain::Water,
-        (5, 9) | (6, 9) => Terrain::Water,
-        (5, 2) | (6, 2) | (5, 3) => Terrain::Hill,
-        (4, 6) | (5, 6) | (7, 6) => Terrain::Hill,
-        (3, 1) | (4, 1) | (3, 2) => Terrain::Forest,
-        (8, 1) | (7, 2) | (8, 2) => Terrain::Forest,
-        (3, 7) | (4, 7) | (3, 8) => Terrain::Forest,
-        (8, 7) | (8, 8) | (7, 8) => Terrain::Forest,
-        (4, 4) | (7, 4) => Terrain::Forest,
-        _ => Terrain::Plains,
+/// Mapas tácticos 12x10 por escenario:
+/// 0 = Bocage de Normandía (equilibrado)
+/// 1 = Paso de Kursk (llanura abierta con cresta central de colinas)
+/// 2 = Cruce del Río (río central con dos vados y bosques de emboscada)
+fn scenario_terrain(scenario: u8, col: i32, row: i32) -> Terrain {
+    match scenario {
+        1 => match (col, row) {
+            // Cresta central de colinas en Kursk
+            (5, 2) | (6, 2) | (5, 3) | (6, 3) | (5, 6) | (6, 6) | (5, 7) | (6, 7) => Terrain::Hill,
+            (4, 4) | (7, 5) => Terrain::Hill,
+            // Pequeños bosques en los flancos
+            (3, 0) | (8, 0) | (3, 9) | (8, 9) => Terrain::Forest,
+            _ => Terrain::Plains,
+        },
+        2 => match (col, row) {
+            // Río vertical con dos vados transitables en filas 2 y 7
+            (5, r) | (6, r) if r != 2 && r != 7 => Terrain::Water,
+            // Bosques vigilando los vados
+            (4, 1) | (4, 3) | (7, 1) | (7, 3) => Terrain::Forest,
+            (4, 6) | (4, 8) | (7, 6) | (7, 8) => Terrain::Forest,
+            // Colinas de apoyo artillero
+            (3, 4) | (3, 5) | (8, 4) | (8, 5) => Terrain::Hill,
+            _ => Terrain::Plains,
+        },
+        _ => match (col, row) {
+            (5, 4) | (6, 4) | (6, 5) => Terrain::Water,
+            (5, 9) | (6, 9) => Terrain::Water,
+            (5, 2) | (6, 2) | (5, 3) => Terrain::Hill,
+            (4, 6) | (5, 6) | (7, 6) => Terrain::Hill,
+            (3, 1) | (4, 1) | (3, 2) => Terrain::Forest,
+            (8, 1) | (7, 2) | (8, 2) => Terrain::Forest,
+            (3, 7) | (4, 7) | (3, 8) => Terrain::Forest,
+            (8, 7) | (8, 8) | (7, 8) => Terrain::Forest,
+            (4, 4) | (7, 4) => Terrain::Forest,
+            _ => Terrain::Plains,
+        },
     }
 }
 

@@ -14,6 +14,8 @@ export class GameEngine {
     move_unit(unit_id: number, target_q: number, target_r: number): any;
     constructor(seed: bigint);
     reset(seed: bigint): any;
+    reset_scenario(seed: bigint, scenario: number): any;
+    rotate_hull(unit_id: number, delta: number): any;
 }
 
 /**
@@ -38,6 +40,8 @@ export interface InitOutput {
     readonly gameengine_move_unit: (a: number, b: number, c: number, d: number) => any;
     readonly gameengine_new: (a: bigint) => number;
     readonly gameengine_reset: (a: number, b: bigint) => any;
+    readonly gameengine_reset_scenario: (a: number, b: bigint, c: number) => any;
+    readonly gameengine_rotate_hull: (a: number, b: number, c: number) => any;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

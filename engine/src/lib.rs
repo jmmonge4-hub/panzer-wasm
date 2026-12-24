@@ -33,6 +33,11 @@ impl GameEngine {
         to_js(&self.state.snapshot())
     }
 
+    pub fn reset_scenario(&mut self, seed: u64, scenario: u8) -> JsValue {
+        self.state = GameState::new_with_scenario(seed, scenario);
+        to_js(&self.state.snapshot())
+    }
+
     pub fn get_state(&self) -> JsValue {
         to_js(&self.state.snapshot())
     }
@@ -61,6 +66,11 @@ impl GameEngine {
 
     pub fn move_unit(&mut self, unit_id: u32, target_q: i32, target_r: i32) -> JsValue {
         let events = self.state.move_unit(unit_id, Hex::new(target_q, target_r));
+        to_js(&events)
+    }
+
+    pub fn rotate_hull(&mut self, unit_id: u32, delta: i8) -> JsValue {
+        let events = self.state.rotate_hull(unit_id, delta);
         to_js(&events)
     }
 

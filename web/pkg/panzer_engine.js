@@ -99,6 +99,24 @@ export class GameEngine {
         const ret = wasm.gameengine_reset(this.__wbg_ptr, seed);
         return ret;
     }
+    /**
+     * @param {bigint} seed
+     * @param {number} scenario
+     * @returns {any}
+     */
+    reset_scenario(seed, scenario) {
+        const ret = wasm.gameengine_reset_scenario(this.__wbg_ptr, seed, scenario);
+        return ret;
+    }
+    /**
+     * @param {number} unit_id
+     * @param {number} delta
+     * @returns {any}
+     */
+    rotate_hull(unit_id, delta) {
+        const ret = wasm.gameengine_rotate_hull(this.__wbg_ptr, unit_id, delta);
+        return ret;
+    }
 }
 if (Symbol.dispose) GameEngine.prototype[Symbol.dispose] = GameEngine.prototype.free;
 

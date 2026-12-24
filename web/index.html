@@ -50,19 +50,52 @@
     #victory-banner {
       display: none;
       position: absolute;
-      top: 20px;
+      top: 50%;
       left: 50%;
-      transform: translateX(-50%);
-      background: rgba(18, 21, 24, 0.94);
+      transform: translate(-50%, -50%);
+      background: rgba(18, 21, 24, 0.96);
       border: 2px solid var(--accent);
+      color: var(--text);
+      padding: 20px 26px;
+      border-radius: 10px;
+      min-width: 310px;
+      text-align: center;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7);
+    }
+
+    #victory-banner h2 {
       color: var(--accent);
-      padding: 12px 24px;
-      border-radius: 8px;
-      font-size: 1.1rem;
-      font-weight: 700;
-      letter-spacing: 0.04em;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
-      pointer-events: none;
+      font-size: 1.15rem;
+      letter-spacing: 0.05em;
+      margin-bottom: 12px;
+    }
+
+    .victory-stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 14px;
+      text-align: left;
+      font-size: 0.8rem;
+    }
+
+    .victory-stats div {
+      background: #1a2026;
+      border: 1px solid var(--panel-border);
+      border-radius: 6px;
+      padding: 7px 9px;
+    }
+
+    .victory-stats span {
+      display: block;
+      color: var(--muted);
+      font-size: 0.68rem;
+      text-transform: uppercase;
+    }
+
+    .victory-stats strong {
+      font-size: 0.95rem;
+      color: var(--text);
     }
 
     #hud {
@@ -246,6 +279,56 @@
       text-align: center;
     }
 
+    .scenario-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+      align-items: center;
+    }
+
+    .scenario-row select {
+      flex: 1;
+      background: #1b2128;
+      color: var(--text);
+      border: 1px solid #2c353d;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 0.78rem;
+    }
+
+    #btn-mute {
+      flex: 0 0 auto;
+      background: #242b33;
+      color: var(--text);
+      border: 1px solid var(--panel-border);
+      padding: 6px 9px;
+      font-size: 0.85rem;
+    }
+
+    .rotate-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .rotate-btn {
+      background: #202730;
+      color: var(--text);
+      border: 1px solid #303b46;
+      padding: 6px 8px;
+      font-size: 0.75rem;
+    }
+
+    .rotate-btn:hover:not(:disabled) {
+      background: #2b3540;
+    }
+
+    .rotate-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
     .unit-name {
       font-size: 1rem;
       font-weight: 700;
@@ -414,6 +497,14 @@
           <input type="checkbox" id="toggle-ai" checked />
           IA automática
         </label>
+      </div>
+      <div class="scenario-row">
+        <select id="scenario-select" aria-label="Escenario">
+          <option value="0">Bocage de Normandía</option>
+          <option value="1">Paso de Kursk</option>
+          <option value="2">Cruce del Río</option>
+        </select>
+        <button id="btn-mute" title="Activar / silenciar sonido">🔊</button>
       </div>
       <div id="ai-status">IA del Eje calculando táctica…</div>
     </section>
