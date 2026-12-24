@@ -1,3 +1,4 @@
+mod ai;
 mod combat;
 mod hex;
 mod state;
@@ -5,7 +6,7 @@ mod state;
 use combat::AmmoType;
 use hex::Hex;
 use serde::Serialize;
-use state::GameState;
+use state::{AiStateDto, Faction, GameState};
 use wasm_bindgen::prelude::*;
 
 fn to_js<T: Serialize>(value: &T) -> JsValue {
@@ -36,6 +37,18 @@ impl GameEngine {
         to_js(&self.state.snapshot())
     }
 
+    pub fn get_state_for(&self, viewer: &str) -> JsValue {
+        let faction = match viewer {
+            "Axis" | "axis" => Faction::Axis,
+            _ => Faction::Allies,
+        };
+        to_js(&self.state.snapshot_for(faction))
+    }
+
+    pub fn export_ai_state(&self) -> JsValue {
+        to_js(&self.state.export_ai_state())
+    }
+
     pub fn get_reachable_hexes(&self, unit_id: u32) -> JsValue {
         let reachable = self.state.get_reachable_hexes(unit_id);
         to_js(&reachable)
@@ -64,4 +77,16 @@ impl GameEngine {
         let events = self.state.end_turn();
         to_js(&events)
     }
+}
+
+/// Función ejecutada dentro del Web Worker (`ai-worker.js`) para planificar el turno de la IA
+/// en Rust sin bloquear los 60 FPS del hilo principal del Canvas.
+#[wasm_bindgen]
+pub fn compute_ai_turn(state_val: JsValue, seed: u64) -> JsValue {
+    let Ok(dto) = serde_wasm_bindgen::from_value::<AiStateDto>(state_val) else {
+        return to_js(&Vec::<ai::AiCommand>::new());
+    };
+    let mut temp_state = GameState::from_ai_state(dto, seed);
+    let commands = ai::plan_turn(&mut temp_state);
+    to_js(&commands)
 }

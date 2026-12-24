@@ -214,6 +214,38 @@
       border-color: #e0763c;
     }
 
+    .mode-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid #222a31;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .mode-row label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      color: var(--text);
+    }
+
+    #ai-status {
+      display: none;
+      margin-top: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: rgba(200, 100, 70, 0.16);
+      border: 1px solid rgba(200, 100, 70, 0.45);
+      color: #f4a48a;
+      font-size: 0.76rem;
+      font-weight: 600;
+      text-align: center;
+    }
+
     .unit-name {
       font-size: 1rem;
       font-weight: 700;
@@ -376,6 +408,14 @@
         <button id="btn-ammo-ap" class="ammo-btn active-ap" title="Perforante: alta penetración, puede rebotar (Tecla 1)">[1] AP Perforante</button>
         <button id="btn-ammo-he" class="ammo-btn" title="Alto Explosivo: no rebota, daño seguro (Tecla 2)">[2] HE Explosiva</button>
       </div>
+      <div class="mode-row">
+        <span>Oponente Eje</span>
+        <label>
+          <input type="checkbox" id="toggle-ai" checked />
+          IA automática
+        </label>
+      </div>
+      <div id="ai-status">IA del Eje calculando táctica…</div>
     </section>
 
     <section class="card" id="unit-card">

@@ -99,6 +99,17 @@ pub struct GameSnapshot {
     pub units: Vec<Tank>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiStateDto {
+    pub width: i32,
+    pub height: i32,
+    pub turn: u32,
+    pub active_faction: Faction,
+    pub winner: Option<Faction>,
+    pub tiles: Vec<TileSnapshot>,
+    pub units: Vec<Tank>,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ReachableHex {
     pub q: i32,
@@ -364,6 +375,11 @@ impl GameState {
     }
 
     pub fn snapshot(&self) -> GameSnapshot {
+        self.snapshot_for(self.active_faction)
+    }
+
+    /// Genera un snapshot desde el punto de vista de `viewer_faction` (Niebla de Guerra).
+    pub fn snapshot_for(&self, viewer_faction: Faction) -> GameSnapshot {
         let tiles = self
             .tile_order
             .iter()
@@ -378,15 +394,15 @@ impl GameState {
         let visible_set = if self.winner.is_some() {
             self.tile_order.iter().copied().collect::<HashSet<Hex>>()
         } else {
-            self.compute_visible_hexes(self.active_faction)
+            self.compute_visible_hexes(viewer_faction)
         };
 
-        // Ocultar unidades enemigas vivas fuera de la Niebla de Guerra
+        // Ocultar unidades enemigas vivas fuera de la Niebla de Guerra del observador
         let units = self
             .units
             .iter()
             .filter(|u| {
-                u.faction == self.active_faction || !u.is_alive() || visible_set.contains(&u.pos)
+                u.faction == viewer_faction || !u.is_alive() || visible_set.contains(&u.pos)
             })
             .cloned()
             .collect();
@@ -402,6 +418,51 @@ impl GameState {
             tiles,
             visible_hexes,
             units,
+        }
+    }
+
+    /// Exporta el estado completo para que el Web Worker de IA pueda evaluarlo.
+    pub fn export_ai_state(&self) -> AiStateDto {
+        let tiles = self
+            .tile_order
+            .iter()
+            .map(|&hex| TileSnapshot {
+                q: hex.q,
+                r: hex.r,
+                terrain: self.tiles[&hex],
+            })
+            .collect();
+
+        AiStateDto {
+            width: self.width,
+            height: self.height,
+            turn: self.turn,
+            active_faction: self.active_faction,
+            winner: self.winner,
+            tiles,
+            units: self.units.clone(),
+        }
+    }
+
+    /// Reconstruye un `GameState` temporal dentro del Web Worker de IA a partir de `AiStateDto`.
+    pub fn from_ai_state(dto: AiStateDto, seed: u64) -> Self {
+        let mut tiles = HashMap::with_capacity(dto.tiles.len());
+        let mut tile_order = Vec::with_capacity(dto.tiles.len());
+        for t in dto.tiles {
+            let h = Hex::new(t.q, t.r);
+            tiles.insert(h, t.terrain);
+            tile_order.push(h);
+        }
+        Self {
+            width: dto.width,
+            height: dto.height,
+            tiles,
+            tile_order,
+            units: dto.units,
+            turn: dto.turn,
+            active_faction: dto.active_faction,
+            winner: dto.winner,
+            rng: ChaCha8Rng::seed_from_u64(seed),
         }
     }
 

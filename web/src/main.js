@@ -12,12 +12,18 @@ const btnEndTurn = document.getElementById('btn-end-turn');
 const btnReset = document.getElementById('btn-reset');
 const btnAmmoAp = document.getElementById('btn-ammo-ap');
 const btnAmmoHe = document.getElementById('btn-ammo-he');
+const toggleAi = document.getElementById('toggle-ai');
+const aiStatus = document.getElementById('ai-status');
 
 const renderer = new BattlefieldRenderer(canvas);
+const aiWorker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
 
 let engine = null;
 let snapshot = null;
 let seedCounter = 1944n;
+let aiBusy = false;
+let aiRequestCounter = 0;
+let activeAiRunId = 0;
 
 const uiState = {
   selectedUnitId: null,
@@ -27,6 +33,7 @@ const uiState = {
   validHexKeys: new Set(),
   visibleKeys: new Set(),
   ammo: 'AP',
+  aiEnabled: true,
 };
 
 const animations = {
@@ -48,11 +55,85 @@ function addLog(text, cssClass = '') {
 }
 
 function refreshSnapshot() {
-  snapshot = engine.get_state();
+  // En modo vs IA el jugador siempre observa el campo de batalla desde la visión de los Aliados
+  snapshot = uiState.aiEnabled ? engine.get_state_for('Allies') : engine.get_state();
   uiState.validHexKeys = new Set(snapshot.tiles.map((t) => hexKey(t.q, t.r)));
   uiState.visibleKeys = new Set((snapshot.visible_hexes || []).map((h) => hexKey(h.q, h.r)));
   updateSelectionOverlays();
   updateHud();
+}
+
+function setAiBusy(busy, label = 'IA del Eje calculando táctica…') {
+  aiBusy = busy;
+  btnEndTurn.disabled = busy;
+  aiStatus.textContent = label;
+  aiStatus.style.display = busy ? 'block' : 'none';
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function requestAiPlan(aiState, seed) {
+  return new Promise((resolve, reject) => {
+    const requestId = ++aiRequestCounter;
+    const onMessage = (event) => {
+      const data = event.data || {};
+      if (data.requestId !== requestId) return;
+      aiWorker.removeEventListener('message', onMessage);
+      if (data.type === 'AI_ERROR') {
+        reject(new Error(data.error));
+      } else {
+        resolve(data.commands || []);
+      }
+    };
+    aiWorker.addEventListener('message', onMessage);
+    aiWorker.postMessage({ type: 'COMPUTE_TURN', requestId, state: aiState, seed: Number(seed) });
+  });
+}
+
+async function runAxisAiTurn() {
+  if (!uiState.aiEnabled || !engine || snapshot.winner || snapshot.active_faction !== 'Axis') {
+    return;
+  }
+  const runId = ++activeAiRunId;
+  setAiBusy(true, 'IA del Eje calculando táctica…');
+
+  try {
+    const exported = engine.export_ai_state();
+    const commands = await requestAiPlan(exported, seedCounter + BigInt(snapshot.turn * 31));
+    if (runId !== activeAiRunId) return;
+
+    setAiBusy(true, 'IA del Eje ejecutando maniobras…');
+    for (const cmd of commands) {
+      if (runId !== activeAiRunId || snapshot.winner) return;
+      let events = [];
+      if (cmd.type === 'Move') {
+        events = engine.move_unit(cmd.unit_id, cmd.q, cmd.r);
+      } else if (cmd.type === 'Fire') {
+        events = engine.fire_at(cmd.attacker_id, cmd.target_id, cmd.ammo || 'AP');
+      }
+      refreshSnapshot();
+      if (events && events.length > 0) {
+        enqueueEvents(events);
+        await sleep(cmd.type === 'Fire' ? 620 : 420);
+      }
+    }
+
+    if (runId !== activeAiRunId) return;
+    if (!snapshot.winner && snapshot.active_faction === 'Axis') {
+      const endEvents = engine.end_turn();
+      refreshSnapshot();
+      enqueueEvents(endEvents);
+    }
+  } catch (err) {
+    console.error('Error en IA Web Worker:', err);
+    addLog(`Error en IA: ${err.message}`, 'destroy');
+  } finally {
+    if (runId === activeAiRunId) {
+      setAiBusy(false);
+    }
+  }
 }
 
 function setAmmo(ammo) {
@@ -228,7 +309,8 @@ function updateAnimations(now) {
 }
 
 function handleCanvasClick(event) {
-  if (!snapshot || snapshot.winner) return;
+  if (!snapshot || snapshot.winner || aiBusy) return;
+  if (uiState.aiEnabled && snapshot.active_faction === 'Axis') return;
   const rect = canvas.getBoundingClientRect();
   const px = event.clientX - rect.left;
   const py = event.clientY - rect.top;
@@ -299,14 +381,19 @@ async function start() {
   });
 
   btnEndTurn.addEventListener('click', () => {
-    if (!engine || snapshot.winner) return;
+    if (!engine || snapshot.winner || aiBusy) return;
     const events = engine.end_turn();
     uiState.selectedUnitId = null;
     refreshSnapshot();
     enqueueEvents(events);
+    if (uiState.aiEnabled && snapshot.active_faction === 'Axis' && !snapshot.winner) {
+      runAxisAiTurn();
+    }
   });
 
   btnReset.addEventListener('click', () => {
+    activeAiRunId += 1;
+    setAiBusy(false);
     seedCounter += 1n;
     engine.reset(seedCounter);
     uiState.selectedUnitId = null;
@@ -314,6 +401,14 @@ async function start() {
     renderer.invalidateTerrainCache();
     refreshSnapshot();
     addLog('Nueva partida iniciada — Turno 1 (Aliados).', 'turn');
+  });
+
+  toggleAi.addEventListener('change', () => {
+    uiState.aiEnabled = toggleAi.checked;
+    refreshSnapshot();
+    if (uiState.aiEnabled && snapshot.active_faction === 'Axis' && !snapshot.winner && !aiBusy) {
+      runAxisAiTurn();
+    }
   });
 
   btnAmmoAp.addEventListener('click', () => setAmmo('AP'));
