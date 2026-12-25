@@ -12,6 +12,16 @@ export class GameEngine {
         wasm.__wbg_gameengine_free(ptr, 0);
     }
     /**
+     * @param {number} unit_id
+     * @param {number} target_q
+     * @param {number} target_r
+     * @returns {any}
+     */
+    deploy_smoke(unit_id, target_q, target_r) {
+        const ret = wasm.gameengine_deploy_smoke(this.__wbg_ptr, unit_id, target_q, target_r);
+        return ret;
+    }
+    /**
      * @returns {any}
      */
     end_turn() {
@@ -53,6 +63,14 @@ export class GameEngine {
      */
     get_reachable_hexes(unit_id) {
         const ret = wasm.gameengine_get_reachable_hexes(this.__wbg_ptr, unit_id);
+        return ret;
+    }
+    /**
+     * @param {number} unit_id
+     * @returns {any}
+     */
+    get_smoke_hexes(unit_id) {
+        const ret = wasm.gameengine_get_smoke_hexes(this.__wbg_ptr, unit_id);
         return ret;
     }
     /**

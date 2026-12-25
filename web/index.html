@@ -220,7 +220,7 @@
 
     .ammo-toggle {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(3, 1fr);
       gap: 6px;
       margin-top: 10px;
     }
@@ -229,8 +229,8 @@
       background: #1b2128;
       color: var(--muted);
       border: 1px solid #2b353f;
-      padding: 7px 8px;
-      font-size: 0.78rem;
+      padding: 7px 6px;
+      font-size: 0.74rem;
       border-radius: 6px;
       text-align: center;
     }
@@ -245,6 +245,12 @@
       background: rgba(224, 118, 60, 0.24);
       color: #ffb88c;
       border-color: #e0763c;
+    }
+
+    .ammo-btn.active-smoke {
+      background: rgba(180, 200, 215, 0.24);
+      color: #e4f0f8;
+      border-color: #9cb4c5;
     }
 
     .mode-row {
@@ -488,8 +494,9 @@
         <button id="btn-reset" title="Reiniciar partida">↺</button>
       </div>
       <div class="ammo-toggle" role="group" aria-label="Tipo de munición">
-        <button id="btn-ammo-ap" class="ammo-btn active-ap" title="Perforante: alta penetración, puede rebotar (Tecla 1)">[1] AP Perforante</button>
-        <button id="btn-ammo-he" class="ammo-btn" title="Alto Explosivo: no rebota, daño seguro (Tecla 2)">[2] HE Explosiva</button>
+        <button id="btn-ammo-ap" class="ammo-btn active-ap" title="Perforante: alta penetración, puede rebotar (Tecla 1)">[1] AP</button>
+        <button id="btn-ammo-he" class="ammo-btn" title="Alto Explosivo: no rebota, daño seguro (Tecla 2)">[2] HE</button>
+        <button id="btn-ammo-smoke" class="ammo-btn" title="Granada de humo: bloquea Línea de Visión 2 turnos (Tecla 3 / 2 AP)">[3] Humo</button>
       </div>
       <div class="mode-row">
         <span>Oponente Eje</span>

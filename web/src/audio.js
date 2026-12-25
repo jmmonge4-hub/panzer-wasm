@@ -112,6 +112,28 @@ export class SoundEffects {
     this.playNoiseBurst(duration, big ? 420 : 680, big ? 0.3 : 0.18, now);
   }
 
+  playSmoke() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Lanzador de granada de humo (golpe seco)
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(65, now + 0.1);
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
+
+    // Siseo del humo desplegándose
+    this.playNoiseBurst(0.45, 2200, 0.1, now + 0.08);
+  }
+
   playNoiseBurst(duration, cutoffHz, volume, startTime) {
     const ctx = this.ctx;
     const bufferSize = Math.floor(ctx.sampleRate * duration);

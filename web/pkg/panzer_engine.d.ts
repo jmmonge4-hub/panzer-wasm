@@ -4,11 +4,13 @@
 export class GameEngine {
     free(): void;
     [Symbol.dispose](): void;
+    deploy_smoke(unit_id: number, target_q: number, target_r: number): any;
     end_turn(): any;
     export_ai_state(): any;
     fire_at(attacker_id: number, target_id: number, ammo: string): any;
     get_attackable_units(unit_id: number): any;
     get_reachable_hexes(unit_id: number): any;
+    get_smoke_hexes(unit_id: number): any;
     get_state(): any;
     get_state_for(viewer: string): any;
     move_unit(unit_id: number, target_q: number, target_r: number): any;
@@ -30,11 +32,13 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_gameengine_free: (a: number, b: number) => void;
     readonly compute_ai_turn: (a: any, b: bigint) => any;
+    readonly gameengine_deploy_smoke: (a: number, b: number, c: number, d: number) => any;
     readonly gameengine_end_turn: (a: number) => any;
     readonly gameengine_export_ai_state: (a: number) => any;
     readonly gameengine_fire_at: (a: number, b: number, c: number, d: number, e: number) => any;
     readonly gameengine_get_attackable_units: (a: number, b: number) => any;
     readonly gameengine_get_reachable_hexes: (a: number, b: number) => any;
+    readonly gameengine_get_smoke_hexes: (a: number, b: number) => any;
     readonly gameengine_get_state: (a: number) => any;
     readonly gameengine_get_state_for: (a: number, b: number, c: number) => any;
     readonly gameengine_move_unit: (a: number, b: number, c: number, d: number) => any;

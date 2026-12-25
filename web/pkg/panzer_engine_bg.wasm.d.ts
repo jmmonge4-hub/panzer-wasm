@@ -3,11 +3,13 @@
 export const memory: WebAssembly.Memory;
 export const __wbg_gameengine_free: (a: number, b: number) => void;
 export const compute_ai_turn: (a: any, b: bigint) => any;
+export const gameengine_deploy_smoke: (a: number, b: number, c: number, d: number) => any;
 export const gameengine_end_turn: (a: number) => any;
 export const gameengine_export_ai_state: (a: number) => any;
 export const gameengine_fire_at: (a: number, b: number, c: number, d: number, e: number) => any;
 export const gameengine_get_attackable_units: (a: number, b: number) => any;
 export const gameengine_get_reachable_hexes: (a: number, b: number) => any;
+export const gameengine_get_smoke_hexes: (a: number, b: number) => any;
 export const gameengine_get_state: (a: number) => any;
 export const gameengine_get_state_for: (a: number, b: number, c: number) => any;
 export const gameengine_move_unit: (a: number, b: number, c: number, d: number) => any;

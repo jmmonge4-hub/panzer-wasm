@@ -13,6 +13,7 @@ const btnEndTurn = document.getElementById('btn-end-turn');
 const btnReset = document.getElementById('btn-reset');
 const btnAmmoAp = document.getElementById('btn-ammo-ap');
 const btnAmmoHe = document.getElementById('btn-ammo-he');
+const btnAmmoSmoke = document.getElementById('btn-ammo-smoke');
 const toggleAi = document.getElementById('toggle-ai');
 const aiStatus = document.getElementById('ai-status');
 const scenarioSelect = document.getElementById('scenario-select');
@@ -46,6 +47,7 @@ const uiState = {
   selectedUnitId: null,
   reachable: [],
   attackable: [],
+  smokeHexes: [],
   hoverHex: null,
   validHexKeys: new Set(),
   visibleKeys: new Set(),
@@ -129,6 +131,8 @@ async function runAxisAiTurn() {
         events = engine.move_unit(cmd.unit_id, cmd.q, cmd.r);
       } else if (cmd.type === 'Fire') {
         events = engine.fire_at(cmd.attacker_id, cmd.target_id, cmd.ammo || 'AP');
+      } else if (cmd.type === 'Smoke') {
+        events = engine.deploy_smoke(cmd.unit_id, cmd.q, cmd.r);
       }
       refreshSnapshot();
       if (events && events.length > 0) {
@@ -157,12 +161,15 @@ function setAmmo(ammo) {
   uiState.ammo = ammo;
   btnAmmoAp.className = `ammo-btn ${ammo === 'AP' ? 'active-ap' : ''}`;
   btnAmmoHe.className = `ammo-btn ${ammo === 'HE' ? 'active-he' : ''}`;
+  btnAmmoSmoke.className = `ammo-btn ${ammo === 'SMOKE' ? 'active-smoke' : ''}`;
+  if (snapshot) updateSelectionOverlays();
 }
 
 function updateSelectionOverlays() {
   if (uiState.selectedUnitId == null) {
     uiState.reachable = [];
     uiState.attackable = [];
+    uiState.smokeHexes = [];
     return;
   }
   const unit = snapshot.units.find((u) => u.id === uiState.selectedUnitId && u.hp > 0);
@@ -170,10 +177,12 @@ function updateSelectionOverlays() {
     uiState.selectedUnitId = null;
     uiState.reachable = [];
     uiState.attackable = [];
+    uiState.smokeHexes = [];
     return;
   }
   uiState.reachable = engine.get_reachable_hexes(unit.id) || [];
   uiState.attackable = engine.get_attackable_units(unit.id) || [];
+  uiState.smokeHexes = engine.get_smoke_hexes(unit.id) || [];
 }
 
 function updateHud() {
@@ -214,7 +223,7 @@ function updateHud() {
   unitDetails.className = '';
   unitDetails.innerHTML = `
     <div class="unit-name">${unit.name}</div>
-    <div class="unit-sub">${factionText} · Alcance ${unit.attack_range} hex · Pen ${unit.penetration} mm</div>
+    <div class="unit-sub">${factionText} · Alcance ${unit.attack_range} hex · Pen ${unit.penetration} mm · Humo ${unit.smoke_charges}</div>
     <div class="stat-grid">
       <div class="stat-box">
         <div class="stat-label">Integridad (HP)</div>
@@ -260,6 +269,18 @@ function enqueueEvents(events) {
       });
     } else if (ev.type === 'HullRotated') {
       sfx.playRotate();
+    } else if (ev.type === 'SmokeDeployed') {
+      sfx.playSmoke();
+      const pos = hexToPixel(ev.to.q, ev.to.r, renderer.hexSize, renderer.originX, renderer.originY);
+      animations.floatingTexts.push({
+        x: pos.x,
+        y: pos.y - 14,
+        text: 'HUMO (2t)',
+        color: 'rgba(220, 236, 248, ALPHA)',
+        start: now,
+        duration: 950,
+      });
+      addLog(`${ev.unit_name} lanza cortina de humo (2 turnos).`, 'turn');
     } else if (ev.type === 'ShotFired') {
       matchStats.shots += 1;
       if (ev.penetrated) {
@@ -374,6 +395,18 @@ function handleCanvasClick(event) {
   const px = event.clientX - rect.left;
   const py = event.clientY - rect.top;
   const clicked = pixelToHex(px, py, renderer.hexSize, renderer.originX, renderer.originY);
+
+  // 0. En modo Humo: desplegar granada de humo en hexágono válido
+  if (uiState.selectedUnitId != null && uiState.ammo === 'SMOKE') {
+    const smokeDest = uiState.smokeHexes.find((h) => h.q === clicked.q && h.r === clicked.r);
+    if (smokeDest) {
+      const events = engine.deploy_smoke(uiState.selectedUnitId, smokeDest.q, smokeDest.r);
+      setAmmo('AP');
+      refreshSnapshot();
+      enqueueEvents(events);
+      return;
+    }
+  }
 
   // 1. ¿Se hizo clic en un enemigo atacable?
   if (uiState.selectedUnitId != null) {
@@ -495,9 +528,11 @@ async function start() {
 
   btnAmmoAp.addEventListener('click', () => setAmmo('AP'));
   btnAmmoHe.addEventListener('click', () => setAmmo('HE'));
+  btnAmmoSmoke.addEventListener('click', () => setAmmo('SMOKE'));
   window.addEventListener('keydown', (e) => {
     if (e.key === '1') setAmmo('AP');
     if (e.key === '2') setAmmo('HE');
+    if (e.key === '3') setAmmo('SMOKE');
     if (e.key === 'q' || e.key === 'Q') rotateSelected(1);
     if (e.key === 'e' || e.key === 'E') rotateSelected(-1);
   });

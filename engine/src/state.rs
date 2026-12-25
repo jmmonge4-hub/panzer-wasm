@@ -12,6 +12,10 @@ pub const MAP_WIDTH: i32 = 12;
 pub const MAP_HEIGHT: i32 = 10;
 pub const FIRE_AP_COST: u8 = 2;
 pub const ROTATE_AP_COST: u8 = 1;
+pub const SMOKE_AP_COST: u8 = 2;
+pub const SMOKE_RANGE: u32 = 3;
+/// Duración en medios turnos (4 medios turnos = 2 turnos completos de ambos bandos).
+pub const SMOKE_HALF_TURNS: u8 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Terrain {
@@ -73,6 +77,7 @@ pub struct Tank {
     pub attack_range: u32,
     pub vision_range: u32,
     pub base_damage: i32,
+    pub smoke_charges: u8,
 }
 
 impl Tank {
@@ -89,6 +94,13 @@ pub struct TileSnapshot {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SmokeCloud {
+    pub pos: Hex,
+    /// Medios turnos restantes (se muestra como ceil(half_turns / 2) turnos completos).
+    pub half_turns_left: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GameSnapshot {
     pub width: i32,
     pub height: i32,
@@ -97,6 +109,7 @@ pub struct GameSnapshot {
     pub winner: Option<Faction>,
     pub tiles: Vec<TileSnapshot>,
     pub visible_hexes: Vec<Hex>,
+    pub smokes: Vec<SmokeCloud>,
     pub units: Vec<Tank>,
 }
 
@@ -108,6 +121,7 @@ pub struct AiStateDto {
     pub active_faction: Faction,
     pub winner: Option<Faction>,
     pub tiles: Vec<TileSnapshot>,
+    pub smokes: Vec<SmokeCloud>,
     pub units: Vec<Tank>,
 }
 
@@ -142,6 +156,14 @@ pub enum GameEvent {
         unit_id: u32,
         hull_facing: u8,
         ap_left: u8,
+    },
+    SmokeDeployed {
+        unit_id: u32,
+        unit_name: String,
+        from: Hex,
+        to: Hex,
+        half_turns_left: u8,
+        smoke_charges_left: u8,
     },
     ShotFired {
         attacker_id: u32,
@@ -196,6 +218,7 @@ pub struct GameState {
     pub height: i32,
     pub tiles: HashMap<Hex, Terrain>,
     pub tile_order: Vec<Hex>,
+    pub smokes: Vec<SmokeCloud>,
     pub units: Vec<Tank>,
     pub turn: u32,
     pub active_faction: Faction,
@@ -239,6 +262,7 @@ impl GameState {
                 attack_range: 4,
                 vision_range: 5,
                 base_damage: 35,
+                smoke_charges: 2,
             },
             Tank {
                 id: 2,
@@ -256,6 +280,7 @@ impl GameState {
                 attack_range: 5,
                 vision_range: 5,
                 base_damage: 40,
+                smoke_charges: 2,
             },
             Tank {
                 id: 3,
@@ -273,6 +298,7 @@ impl GameState {
                 attack_range: 5,
                 vision_range: 6,
                 base_damage: 42,
+                smoke_charges: 2,
             },
             // Eje (flanco derecho, mirando al Oeste = 3)
             Tank {
@@ -291,6 +317,7 @@ impl GameState {
                 attack_range: 4,
                 vision_range: 5,
                 base_damage: 36,
+                smoke_charges: 2,
             },
             Tank {
                 id: 5,
@@ -308,6 +335,7 @@ impl GameState {
                 attack_range: 5,
                 vision_range: 5,
                 base_damage: 48,
+                smoke_charges: 2,
             },
             Tank {
                 id: 6,
@@ -325,6 +353,7 @@ impl GameState {
                 attack_range: 4,
                 vision_range: 5,
                 base_damage: 34,
+                smoke_charges: 2,
             },
         ];
 
@@ -333,6 +362,7 @@ impl GameState {
             height: MAP_HEIGHT,
             tiles,
             tile_order,
+            smokes: Vec::new(),
             units,
             turn: 1,
             active_faction: Faction::Allies,
@@ -341,18 +371,30 @@ impl GameState {
         }
     }
 
+    pub fn has_smoke_at(&self, hex: Hex) -> bool {
+        self.smokes.iter().any(|s| s.pos == hex && s.half_turns_left > 0)
+    }
+
     /// Comprueba si existe Línea de Visión (LoS) limpia entre `from` y `to`.
-    /// - Los hexágonos intermedios de Bosque siempre bloquean LoS.
+    /// - Los hexágonos intermedios de Bosque o Humo siempre bloquean LoS.
+    /// - El Humo en el origen o destino también bloquea LoS salvo a quemarropa (distancia <= 1).
     /// - Los hexágonos intermedios de Colina bloquean LoS salvo que origen o destino estén en Colina.
     pub fn has_line_of_sight(&self, from: Hex, to: Hex) -> bool {
-        let line = from.line_to(to);
-        if line.len() <= 2 {
+        let dist = from.distance(to);
+        if dist <= 1 {
             return true;
         }
+        if self.has_smoke_at(from) || self.has_smoke_at(to) {
+            return false;
+        }
+        let line = from.line_to(to);
         let from_on_hill = self.tiles.get(&from) == Some(&Terrain::Hill);
         let to_on_hill = self.tiles.get(&to) == Some(&Terrain::Hill);
 
         for &hex in &line[1..line.len() - 1] {
+            if self.has_smoke_at(hex) {
+                return false;
+            }
             match self.tiles.get(&hex) {
                 Some(Terrain::Forest) => return false,
                 Some(Terrain::Hill) if !from_on_hill && !to_on_hill => return false,
@@ -427,6 +469,7 @@ impl GameState {
             winner: self.winner,
             tiles,
             visible_hexes,
+            smokes: self.smokes.clone(),
             units,
         }
     }
@@ -450,6 +493,7 @@ impl GameState {
             active_faction: self.active_faction,
             winner: self.winner,
             tiles,
+            smokes: self.smokes.clone(),
             units: self.units.clone(),
         }
     }
@@ -468,6 +512,7 @@ impl GameState {
             height: dto.height,
             tiles,
             tile_order,
+            smokes: dto.smokes,
             units: dto.units,
             turn: dto.turn,
             active_faction: dto.active_faction,
@@ -665,6 +710,72 @@ impl GameState {
         }]
     }
 
+    /// Devuelve los hexágonos válidos donde la unidad puede lanzar una granada de humo (alcance 3).
+    pub fn get_smoke_hexes(&self, unit_id: u32) -> Vec<Hex> {
+        if self.winner.is_some() {
+            return Vec::new();
+        }
+        let Some(unit) = self.units.iter().find(|u| u.id == unit_id && u.is_alive()) else {
+            return Vec::new();
+        };
+        if unit.faction != self.active_faction || unit.ap < SMOKE_AP_COST || unit.smoke_charges == 0
+        {
+            return Vec::new();
+        }
+        self.tile_order
+            .iter()
+            .copied()
+            .filter(|&hex| unit.pos.distance(hex) <= SMOKE_RANGE)
+            .collect()
+    }
+
+    /// Lanza una granada de humo en `target` (coste 2 AP, bloquea LoS durante 2 turnos completos).
+    pub fn deploy_smoke(&mut self, unit_id: u32, target: Hex) -> Vec<GameEvent> {
+        if self.winner.is_some() || !self.tiles.contains_key(&target) {
+            return Vec::new();
+        }
+        let Some(unit_idx) = self.units.iter().position(|u| {
+            u.id == unit_id
+                && u.is_alive()
+                && u.faction == self.active_faction
+                && u.ap >= SMOKE_AP_COST
+                && u.smoke_charges > 0
+        }) else {
+            return Vec::new();
+        };
+
+        let from = self.units[unit_idx].pos;
+        if from.distance(target) > SMOKE_RANGE {
+            return Vec::new();
+        }
+
+        if target != from {
+            self.units[unit_idx].turret_facing = from.direction_to(target);
+        }
+        self.units[unit_idx].ap = self.units[unit_idx].ap.saturating_sub(SMOKE_AP_COST);
+        self.units[unit_idx].smoke_charges = self.units[unit_idx].smoke_charges.saturating_sub(1);
+        let unit_name = self.units[unit_idx].name.clone();
+        let smoke_charges_left = self.units[unit_idx].smoke_charges;
+
+        if let Some(existing) = self.smokes.iter_mut().find(|s| s.pos == target) {
+            existing.half_turns_left = SMOKE_HALF_TURNS;
+        } else {
+            self.smokes.push(SmokeCloud {
+                pos: target,
+                half_turns_left: SMOKE_HALF_TURNS,
+            });
+        }
+
+        vec![GameEvent::SmokeDeployed {
+            unit_id,
+            unit_name,
+            from,
+            to: target,
+            half_turns_left: SMOKE_HALF_TURNS,
+            smoke_charges_left,
+        }]
+    }
+
     pub fn fire_at(&mut self, attacker_id: u32, target_id: u32, ammo: AmmoType) -> Vec<GameEvent> {
         if self.winner.is_some() {
             return Vec::new();
@@ -765,6 +876,12 @@ impl GameState {
             }
         }
 
+        // Reducir duración de las nubes de humo activas (1 medio turno por cambio de facción)
+        for smoke in &mut self.smokes {
+            smoke.half_turns_left = smoke.half_turns_left.saturating_sub(1);
+        }
+        self.smokes.retain(|s| s.half_turns_left > 0);
+
         vec![GameEvent::TurnChanged {
             turn: self.turn,
             active_faction: self.active_faction,
@@ -858,5 +975,26 @@ mod tests {
         assert!(!state.has_line_of_sight(from, to));
         // Pero ver dentro del propio bosque adyacente sí funciona
         assert!(state.has_line_of_sight(from, Hex::from_offset(3, 2)));
+    }
+
+    #[test]
+    fn test_smoke_blocks_los_and_expires_after_two_full_turns() {
+        let mut state = GameState::new(42);
+        let from = Hex::from_offset(1, 5);
+        let smoke_hex = Hex::from_offset(2, 5);
+        let target = Hex::from_offset(4, 5);
+
+        assert!(state.has_line_of_sight(from, target));
+        let evs = state.deploy_smoke(2, smoke_hex);
+        assert_eq!(evs.len(), 1);
+        assert!(!state.has_line_of_sight(from, target));
+
+        // 4 cambios de turno (= 2 turnos completos) disipan el humo
+        for _ in 0..3 {
+            state.end_turn();
+            assert!(!state.has_line_of_sight(from, target));
+        }
+        state.end_turn();
+        assert!(state.has_line_of_sight(from, target));
     }
 }

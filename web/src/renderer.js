@@ -112,6 +112,9 @@ export class BattlefieldRenderer {
       this.drawTank(pos.x, pos.y, unit, hullFacing, turretFacing, isSelected, isActive);
     }
 
+    // 3b. Capa de nubes de humo táctico (bloquean Línea de Visión)
+    this.drawSmokeClouds(snapshot, now);
+
     // 4. Capa de proyectiles, explosiones y texto flotante
     this.drawEffects(animations, now);
   }
@@ -188,45 +191,58 @@ export class BattlefieldRenderer {
     const ctx = this.ctx;
     const pulse = 0.55 + 0.25 * Math.sin(now * 0.006);
 
-    // Hexágonos alcanzables en azul
-    for (const hex of uiState.reachable) {
-      const { x, y } = hexToPixel(hex.q, hex.r, this.hexSize, this.originX, this.originY);
-      this.drawHexPath(ctx, x, y, this.hexSize - 2);
-      ctx.fillStyle = 'rgba(70, 155, 240, 0.30)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(118, 192, 255, 0.85)';
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
+    // En modo Humo: resaltar hexágonos alcanzables para granada de humo
+    if (uiState.ammo === 'SMOKE' && uiState.smokeHexes.length > 0) {
+      for (const hex of uiState.smokeHexes) {
+        const { x, y } = hexToPixel(hex.q, hex.r, this.hexSize, this.originX, this.originY);
+        this.drawHexPath(ctx, x, y, this.hexSize - 2);
+        ctx.fillStyle = `rgba(195, 215, 228, ${0.18 + pulse * 0.1})`;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(215, 232, 245, 0.85)';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+    } else {
+      // Hexágonos alcanzables en azul
+      for (const hex of uiState.reachable) {
+        const { x, y } = hexToPixel(hex.q, hex.r, this.hexSize, this.originX, this.originY);
+        this.drawHexPath(ctx, x, y, this.hexSize - 2);
+        ctx.fillStyle = 'rgba(70, 155, 240, 0.30)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(118, 192, 255, 0.85)';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
 
-      ctx.fillStyle = 'rgba(230, 244, 255, 0.82)';
-      ctx.font = `600 ${Math.max(10, Math.round(this.hexSize * 0.28))}px sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`${hex.cost}`, x, y);
-    }
+        ctx.fillStyle = 'rgba(230, 244, 255, 0.82)';
+        ctx.font = `600 ${Math.max(10, Math.round(this.hexSize * 0.28))}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${hex.cost}`, x, y);
+      }
 
-    // Enemigos en rango de disparo en rojo
-    for (const target of uiState.attackable) {
-      const { x, y } = hexToPixel(target.q, target.r, this.hexSize, this.originX, this.originY);
-      this.drawHexPath(ctx, x, y, this.hexSize - 2);
-      ctx.fillStyle = `rgba(225, 65, 65, ${0.22 + pulse * 0.16})`;
-      ctx.fill();
-      ctx.strokeStyle = `rgba(255, 110, 110, ${0.65 + pulse * 0.35})`;
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
+      // Enemigos en rango de disparo en rojo
+      for (const target of uiState.attackable) {
+        const { x, y } = hexToPixel(target.q, target.r, this.hexSize, this.originX, this.originY);
+        this.drawHexPath(ctx, x, y, this.hexSize - 2);
+        ctx.fillStyle = `rgba(225, 65, 65, ${0.22 + pulse * 0.16})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(255, 110, 110, ${0.65 + pulse * 0.35})`;
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
 
-      // Etiqueta de zona de impacto (F / L / T) + aviso de ángulo oblicuo con AP
-      const badge = HIT_ZONE_SHORT[target.hit_zone] || '?';
-      const label = target.oblique && uiState.ammo === 'AP' ? `${badge}!` : badge;
-      ctx.fillStyle = 'rgba(20, 14, 14, 0.88)';
-      ctx.beginPath();
-      ctx.arc(x + this.hexSize * 0.48, y - this.hexSize * 0.42, this.hexSize * 0.26, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = target.oblique && uiState.ammo === 'AP' ? '#ffd166' : '#ff9a9a';
-      ctx.font = `700 ${Math.max(9, Math.round(this.hexSize * 0.25))}px sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, x + this.hexSize * 0.48, y - this.hexSize * 0.42);
+        // Etiqueta de zona de impacto (F / L / T) + aviso de ángulo oblicuo con AP
+        const badge = HIT_ZONE_SHORT[target.hit_zone] || '?';
+        const label = target.oblique && uiState.ammo === 'AP' ? `${badge}!` : badge;
+        ctx.fillStyle = 'rgba(20, 14, 14, 0.88)';
+        ctx.beginPath();
+        ctx.arc(x + this.hexSize * 0.48, y - this.hexSize * 0.42, this.hexSize * 0.26, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = target.oblique && uiState.ammo === 'AP' ? '#ffd166' : '#ff9a9a';
+        ctx.font = `700 ${Math.max(9, Math.round(this.hexSize * 0.25))}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + this.hexSize * 0.48, y - this.hexSize * 0.42);
+      }
     }
 
     // Hover sutil
@@ -379,6 +395,44 @@ export class BattlefieldRenderer {
     ctx.beginPath();
     ctx.arc(cx + s * 0.08, cy - s * 0.08, s * 0.18, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  drawSmokeClouds(snapshot, now) {
+    const smokes = snapshot.smokes || [];
+    if (smokes.length === 0) return;
+    const ctx = this.ctx;
+    const s = this.hexSize;
+
+    for (const smoke of smokes) {
+      const { x, y } = hexToPixel(smoke.pos.q, smoke.pos.r, s, this.originX, this.originY);
+      const drift = Math.sin(now * 0.0018 + smoke.pos.q * 1.3 + smoke.pos.r) * s * 0.06;
+      const puffs = [
+        { dx: -s * 0.26 + drift, dy: -s * 0.12, r: s * 0.42, a: 0.72 },
+        { dx: s * 0.24 - drift, dy: -s * 0.08, r: s * 0.38, a: 0.68 },
+        { dx: -s * 0.08 - drift * 0.6, dy: s * 0.2, r: s * 0.4, a: 0.66 },
+        { dx: s * 0.14 + drift * 0.5, dy: s * 0.18, r: s * 0.34, a: 0.62 },
+        { dx: 0, dy: 0, r: s * 0.46, a: 0.78 },
+      ];
+
+      for (const p of puffs) {
+        ctx.beginPath();
+        ctx.arc(x + p.dx, y + p.dy, p.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(210, 220, 228, ${p.a})`;
+        ctx.fill();
+      }
+
+      // Indicador de turnos restantes (ej. 2t / 1t)
+      const fullTurns = Math.ceil((smoke.half_turns_left || 1) / 2);
+      ctx.fillStyle = 'rgba(20, 26, 32, 0.78)';
+      ctx.beginPath();
+      ctx.arc(x, y, s * 0.24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#e8f2fa';
+      ctx.font = `700 ${Math.max(9, Math.round(s * 0.25))}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${fullTurns}t`, x, y);
+    }
   }
 
   drawEffects(animations, now) {

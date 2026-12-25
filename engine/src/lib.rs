@@ -64,6 +64,16 @@ impl GameEngine {
         to_js(&targets)
     }
 
+    pub fn get_smoke_hexes(&self, unit_id: u32) -> JsValue {
+        let hexes = self.state.get_smoke_hexes(unit_id);
+        to_js(&hexes)
+    }
+
+    pub fn deploy_smoke(&mut self, unit_id: u32, target_q: i32, target_r: i32) -> JsValue {
+        let events = self.state.deploy_smoke(unit_id, Hex::new(target_q, target_r));
+        to_js(&events)
+    }
+
     pub fn move_unit(&mut self, unit_id: u32, target_q: i32, target_r: i32) -> JsValue {
         let events = self.state.move_unit(unit_id, Hex::new(target_q, target_r));
         to_js(&events)

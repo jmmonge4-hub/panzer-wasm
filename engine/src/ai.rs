@@ -1,6 +1,6 @@
 use crate::combat::{compute_effective_armor, compute_hit_zone, is_oblique_angle, penetration_at_distance, AmmoType, HitZone};
 use crate::hex::Hex;
-use crate::state::{GameState, Tank, Terrain, FIRE_AP_COST};
+use crate::state::{GameState, Tank, Terrain, FIRE_AP_COST, SMOKE_AP_COST};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum AiCommand {
     Move { unit_id: u32, q: i32, r: i32 },
     Fire { attacker_id: u32, target_id: u32, ammo: AmmoType },
+    Smoke { unit_id: u32, q: i32, r: i32 },
 }
 
 /// Planifica todas las acciones de la facción activa (movimientos, flanqueos, coberturas y disparos)
@@ -60,6 +61,31 @@ pub fn plan_turn(state: &mut GameState) -> Vec<AiCommand> {
                 target_id,
                 ammo,
             });
+        }
+
+        // 3. Humo defensivo: si el tanque está gravemente dañado, tiene humo y AP, y un enemigo lo ve
+        if let Some(u) = state.units.iter().find(|u| u.id == unit_id && u.is_alive()) {
+            let damaged = u.hp * 2 <= u.max_hp;
+            if damaged && u.smoke_charges > 0 && u.ap >= SMOKE_AP_COST && !state.has_smoke_at(u.pos)
+            {
+                let pos = u.pos;
+                let exposed = state.units.iter().any(|e| {
+                    e.is_alive()
+                        && e.faction != u.faction
+                        && e.pos.distance(pos) <= e.attack_range
+                        && state.has_line_of_sight(e.pos, pos)
+                });
+                if exposed {
+                    let evs = state.deploy_smoke(unit_id, pos);
+                    if !evs.is_empty() {
+                        commands.push(AiCommand::Smoke {
+                            unit_id,
+                            q: pos.q,
+                            r: pos.r,
+                        });
+                    }
+                }
+            }
         }
     }
 
