@@ -158,6 +158,23 @@ export function compute_ai_turn(state_val, seed, difficulty) {
     const ret = wasm.compute_ai_turn(state_val, seed, difficulty);
     return ret;
 }
+
+/**
+ * Devuelve la versión del motor compilado en WebAssembly (desde Cargo.toml).
+ * @returns {string}
+ */
+export function engine_version() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.engine_version();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,

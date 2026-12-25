@@ -104,6 +104,12 @@ impl GameEngine {
     }
 }
 
+/// Devuelve la versión del motor compilado en WebAssembly (desde Cargo.toml).
+#[wasm_bindgen]
+pub fn engine_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 /// Función ejecutada dentro del Web Worker (`ai-worker.js`) para planificar el turno de la IA
 /// en Rust sin bloquear los 60 FPS del hilo principal del Canvas.
 #[wasm_bindgen]

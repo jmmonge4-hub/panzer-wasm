@@ -27,12 +27,18 @@ export class GameEngine {
  */
 export function compute_ai_turn(state_val: any, seed: bigint, difficulty: number): any;
 
+/**
+ * Devuelve la versión del motor compilado en WebAssembly (desde Cargo.toml).
+ */
+export function engine_version(): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_gameengine_free: (a: number, b: number) => void;
     readonly compute_ai_turn: (a: any, b: bigint, c: number) => any;
+    readonly engine_version: () => [number, number];
     readonly gameengine_deploy_smoke: (a: number, b: number, c: number, d: number) => any;
     readonly gameengine_end_turn: (a: number) => any;
     readonly gameengine_export_ai_state: (a: number) => any;

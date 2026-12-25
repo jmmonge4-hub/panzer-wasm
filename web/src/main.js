@@ -1,4 +1,4 @@
-import init, { GameEngine } from '../pkg/panzer_engine.js';
+import init, { GameEngine, engine_version } from '../pkg/panzer_engine.js';
 import { SoundEffects } from './audio.js';
 import { facingToAngle, hexKey, hexToPixel, pixelToHex } from './hex_math.js';
 import { BattlefieldRenderer } from './renderer.js';
@@ -20,6 +20,7 @@ const difficultySelect = document.getElementById('difficulty-select');
 const aiStatus = document.getElementById('ai-status');
 const scenarioSelect = document.getElementById('scenario-select');
 const btnMute = document.getElementById('btn-mute');
+const appVersion = document.getElementById('app-version');
 
 const renderer = new BattlefieldRenderer(canvas);
 const sfx = new SoundEffects();
@@ -583,6 +584,9 @@ function frame(now) {
 
 async function start() {
   await init();
+  if (appVersion) {
+    appVersion.textContent = `v${engine_version()} · Wasm`;
+  }
   engine = new GameEngine(seedCounter);
   refreshSnapshot();
   renderer.resize(snapshot.width, snapshot.height);

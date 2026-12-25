@@ -3,6 +3,7 @@
 export const memory: WebAssembly.Memory;
 export const __wbg_gameengine_free: (a: number, b: number) => void;
 export const compute_ai_turn: (a: any, b: bigint, c: number) => any;
+export const engine_version: () => [number, number];
 export const gameengine_deploy_smoke: (a: number, b: number, c: number, d: number) => any;
 export const gameengine_end_turn: (a: number) => any;
 export const gameengine_export_ai_state: (a: number) => any;

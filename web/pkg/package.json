@@ -2,7 +2,7 @@
   "name": "panzer_engine",
   "type": "module",
   "description": "Tactical WWII tank wargame engine compiled to WebAssembly",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "files": [
     "panzer_engine_bg.wasm",
     "panzer_engine.js",
