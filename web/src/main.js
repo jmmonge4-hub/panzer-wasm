@@ -10,11 +10,13 @@ const unitDetails = document.getElementById('unit-details');
 const combatLog = document.getElementById('combat-log');
 const victoryBanner = document.getElementById('victory-banner');
 const btnEndTurn = document.getElementById('btn-end-turn');
+const btnReplay = document.getElementById('btn-replay');
 const btnReset = document.getElementById('btn-reset');
 const btnAmmoAp = document.getElementById('btn-ammo-ap');
 const btnAmmoHe = document.getElementById('btn-ammo-he');
 const btnAmmoSmoke = document.getElementById('btn-ammo-smoke');
 const toggleAi = document.getElementById('toggle-ai');
+const difficultySelect = document.getElementById('difficulty-select');
 const aiStatus = document.getElementById('ai-status');
 const scenarioSelect = document.getElementById('scenario-select');
 const btnMute = document.getElementById('btn-mute');
@@ -26,10 +28,14 @@ const aiWorker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 
 let engine = null;
 let snapshot = null;
 let seedCounter = 1944n;
+let matchSeed = 1944n;
 let currentScenario = 0;
+let aiDifficulty = 1;
 let aiBusy = false;
+let replaying = false;
 let aiRequestCounter = 0;
 let activeAiRunId = 0;
+let commandHistory = [];
 
 let matchStats = createEmptyStats();
 
@@ -107,7 +113,13 @@ function requestAiPlan(aiState, seed) {
       }
     };
     aiWorker.addEventListener('message', onMessage);
-    aiWorker.postMessage({ type: 'COMPUTE_TURN', requestId, state: aiState, seed: Number(seed) });
+    aiWorker.postMessage({
+      type: 'COMPUTE_TURN',
+      requestId,
+      state: aiState,
+      seed: Number(seed),
+      difficulty: aiDifficulty,
+    });
   });
 }
 
@@ -120,7 +132,7 @@ async function runAxisAiTurn() {
 
   try {
     const exported = engine.export_ai_state();
-    const commands = await requestAiPlan(exported, seedCounter + BigInt(snapshot.turn * 31));
+    const commands = await requestAiPlan(exported, matchSeed + BigInt(snapshot.turn * 31));
     if (runId !== activeAiRunId) return;
 
     setAiBusy(true, 'IA del Eje ejecutando maniobras…');
@@ -128,11 +140,18 @@ async function runAxisAiTurn() {
       if (runId !== activeAiRunId || snapshot.winner) return;
       let events = [];
       if (cmd.type === 'Move') {
+        commandHistory.push({ kind: 'move', unitId: cmd.unit_id, q: cmd.q, r: cmd.r });
         events = engine.move_unit(cmd.unit_id, cmd.q, cmd.r);
       } else if (cmd.type === 'Fire') {
-        events = engine.fire_at(cmd.attacker_id, cmd.target_id, cmd.ammo || 'AP');
+        const ammo = cmd.ammo || 'AP';
+        commandHistory.push({ kind: 'fire', attackerId: cmd.attacker_id, targetId: cmd.target_id, ammo });
+        events = engine.fire_at(cmd.attacker_id, cmd.target_id, ammo);
       } else if (cmd.type === 'Smoke') {
+        commandHistory.push({ kind: 'smoke', unitId: cmd.unit_id, q: cmd.q, r: cmd.r });
         events = engine.deploy_smoke(cmd.unit_id, cmd.q, cmd.r);
+      } else if (cmd.type === 'Overwatch') {
+        commandHistory.push({ kind: 'overwatch', unitId: cmd.unit_id });
+        events = engine.set_overwatch(cmd.unit_id);
       }
       refreshSnapshot();
       if (events && events.length > 0) {
@@ -143,6 +162,7 @@ async function runAxisAiTurn() {
 
     if (runId !== activeAiRunId) return;
     if (!snapshot.winner && snapshot.active_faction === 'Axis') {
+      commandHistory.push({ kind: 'end_turn' });
       const endEvents = engine.end_turn();
       refreshSnapshot();
       enqueueEvents(endEvents);
@@ -155,6 +175,45 @@ async function runAxisAiTurn() {
       setAiBusy(false);
     }
   }
+}
+
+async function playReplay() {
+  if (!engine || commandHistory.length === 0 || aiBusy || replaying) return;
+  const savedHistory = commandHistory.slice();
+  activeAiRunId += 1;
+  replaying = true;
+  setAiBusy(true, 'Reproduciendo batalla (Replay)…');
+  victoryBanner.style.display = 'none';
+  uiState.selectedUnitId = null;
+  combatLog.innerHTML = '';
+  matchStats = createEmptyStats();
+
+  engine.reset_scenario(matchSeed, currentScenario);
+  renderer.invalidateTerrainCache();
+  refreshSnapshot();
+  addLog('▶ Iniciando repetición determinista…', 'turn');
+  await sleep(450);
+
+  for (const cmd of savedHistory) {
+    if (!replaying) break;
+    let events = [];
+    if (cmd.kind === 'move') events = engine.move_unit(cmd.unitId, cmd.q, cmd.r);
+    else if (cmd.kind === 'fire') events = engine.fire_at(cmd.attackerId, cmd.targetId, cmd.ammo);
+    else if (cmd.kind === 'rotate') events = engine.rotate_hull(cmd.unitId, cmd.delta);
+    else if (cmd.kind === 'smoke') events = engine.deploy_smoke(cmd.unitId, cmd.q, cmd.r);
+    else if (cmd.kind === 'overwatch') events = engine.set_overwatch(cmd.unitId);
+    else if (cmd.kind === 'end_turn') events = engine.end_turn();
+
+    refreshSnapshot();
+    if (events && events.length > 0) {
+      enqueueEvents(events);
+      await sleep(cmd.kind === 'fire' ? 600 : cmd.kind === 'end_turn' ? 350 : 420);
+    }
+  }
+
+  replaying = false;
+  setAiBusy(false);
+  addLog('■ Repetición finalizada.', 'turn');
 }
 
 function setAmmo(ammo) {
@@ -191,7 +250,7 @@ function updateHud() {
   factionBadge.textContent = isAllies ? 'Aliados' : 'Eje';
   factionBadge.className = `faction-pill ${isAllies ? 'faction-allies' : 'faction-axis'}`;
 
-  if (snapshot.winner) {
+  if (snapshot.winner && !replaying) {
     const winnerEs = snapshot.winner === 'Allies' ? 'LOS ALIADOS' : 'EL EJE';
     victoryBanner.innerHTML = `
       <h2>VICTORIA PARA ${winnerEs}</h2>
@@ -201,11 +260,16 @@ function updateHud() {
         <div><span>Impactos / Rebotes</span><strong>${matchStats.penetrations} / ${matchStats.ricochets}</strong></div>
         <div><span>Daño total</span><strong>${matchStats.damage} HP</strong></div>
       </div>
-      <button id="btn-play-again" style="width:100%;background:var(--accent);color:#161410;">Jugar de nuevo</button>
+      <div style="display:flex;gap:8px;">
+        <button id="btn-watch-replay" style="flex:1;background:#242b33;color:var(--text);border:1px solid var(--panel-border);">▶ Ver Repetición</button>
+        <button id="btn-play-again" style="flex:1;background:var(--accent);color:#161410;">Jugar de nuevo</button>
+      </div>
     `;
     victoryBanner.style.display = 'block';
     const btnAgain = document.getElementById('btn-play-again');
+    const btnWatch = document.getElementById('btn-watch-replay');
     if (btnAgain) btnAgain.onclick = () => restartMatch();
+    if (btnWatch) btnWatch.onclick = () => playReplay();
   } else {
     victoryBanner.style.display = 'none';
   }
@@ -214,16 +278,19 @@ function updateHud() {
   if (!unit) {
     unitDetails.className = 'muted-hint';
     unitDetails.textContent =
-      'Haz clic en un tanque de la facción activa para mover (azul), girar chasis (Q/E, 1 AP) o disparar (rojo, 2 AP).';
+      'Haz clic en un tanque aliado para mover (azul), girar (Q/E, 1 AP), Emboscada (O, 2 AP), Humo (3, 2 AP) o disparar (rojo, 2 AP).';
     return;
   }
 
   const factionText = unit.faction === 'Allies' ? 'Aliados' : 'Eje';
   const canRotate = !aiBusy && !snapshot.winner && unit.faction === snapshot.active_faction && unit.ap >= 1;
+  const canOverwatch =
+    !aiBusy && !snapshot.winner && unit.faction === snapshot.active_faction && unit.ap >= 2 && !unit.overwatch;
+  const turretTag = unit.has_turret === false ? ' · Sin torreta' : '';
   unitDetails.className = '';
   unitDetails.innerHTML = `
-    <div class="unit-name">${unit.name}</div>
-    <div class="unit-sub">${factionText} · Alcance ${unit.attack_range} hex · Pen ${unit.penetration} mm · Humo ${unit.smoke_charges}</div>
+    <div class="unit-name">${unit.name}${unit.overwatch ? ' [OW]' : ''}</div>
+    <div class="unit-sub">${factionText}${turretTag} · Alc ${unit.attack_range} · Pen ${unit.penetration} mm · Humo ${unit.smoke_charges}</div>
     <div class="stat-grid">
       <div class="stat-box">
         <div class="stat-label">Integridad (HP)</div>
@@ -244,12 +311,17 @@ function updateHud() {
       <button id="btn-rot-left" class="rotate-btn" ${canRotate ? '' : 'disabled'}>↺ Girar [Q] (1 AP)</button>
       <button id="btn-rot-right" class="rotate-btn" ${canRotate ? '' : 'disabled'}>↻ Girar [E] (1 AP)</button>
     </div>
+    <button id="btn-overwatch" class="overwatch-btn" ${canOverwatch ? '' : 'disabled'}>
+      ${unit.overwatch ? '✓ En Emboscada (Overwatch)' : '👁 Emboscada [O] (2 AP)'}
+    </button>
   `;
 
   const btnRotLeft = document.getElementById('btn-rot-left');
   const btnRotRight = document.getElementById('btn-rot-right');
+  const btnOverwatch = document.getElementById('btn-overwatch');
   if (btnRotLeft) btnRotLeft.onclick = () => rotateSelected(1);
   if (btnRotRight) btnRotRight.onclick = () => rotateSelected(-1);
+  if (btnOverwatch) btnOverwatch.onclick = () => activateOverwatch();
 }
 
 function enqueueEvents(events) {
@@ -281,6 +353,11 @@ function enqueueEvents(events) {
         duration: 950,
       });
       addLog(`${ev.unit_name} lanza cortina de humo (2 turnos).`, 'turn');
+    } else if (ev.type === 'OverwatchSet') {
+      sfx.playRotate();
+      addLog(`${ev.unit_name} entra en modo Emboscada (Overwatch).`, 'turn');
+    } else if (ev.type === 'OverwatchTriggered') {
+      addLog(`¡${ev.attacker_name} dispara en Emboscada!`, 'destroy');
     } else if (ev.type === 'ShotFired') {
       matchStats.shots += 1;
       if (ev.penetrated) {
@@ -400,6 +477,7 @@ function handleCanvasClick(event) {
   if (uiState.selectedUnitId != null && uiState.ammo === 'SMOKE') {
     const smokeDest = uiState.smokeHexes.find((h) => h.q === clicked.q && h.r === clicked.r);
     if (smokeDest) {
+      commandHistory.push({ kind: 'smoke', unitId: uiState.selectedUnitId, q: smokeDest.q, r: smokeDest.r });
       const events = engine.deploy_smoke(uiState.selectedUnitId, smokeDest.q, smokeDest.r);
       setAmmo('AP');
       refreshSnapshot();
@@ -412,6 +490,12 @@ function handleCanvasClick(event) {
   if (uiState.selectedUnitId != null) {
     const target = uiState.attackable.find((t) => t.q === clicked.q && t.r === clicked.r);
     if (target) {
+      commandHistory.push({
+        kind: 'fire',
+        attackerId: uiState.selectedUnitId,
+        targetId: target.unit_id,
+        ammo: uiState.ammo,
+      });
       const events = engine.fire_at(uiState.selectedUnitId, target.unit_id, uiState.ammo);
       refreshSnapshot();
       enqueueEvents(events);
@@ -421,6 +505,7 @@ function handleCanvasClick(event) {
     // 2. ¿Se hizo clic en un hexágono azul alcanzable?
     const dest = uiState.reachable.find((h) => h.q === clicked.q && h.r === clicked.r);
     if (dest) {
+      commandHistory.push({ kind: 'move', unitId: uiState.selectedUnitId, q: dest.q, r: dest.r });
       const events = engine.move_unit(uiState.selectedUnitId, dest.q, dest.r);
       refreshSnapshot();
       enqueueEvents(events);
@@ -449,6 +534,17 @@ function rotateSelected(delta) {
   if (!engine || !snapshot || snapshot.winner || aiBusy || uiState.selectedUnitId == null) return;
   const events = engine.rotate_hull(uiState.selectedUnitId, delta);
   if (events && events.length > 0) {
+    commandHistory.push({ kind: 'rotate', unitId: uiState.selectedUnitId, delta });
+    refreshSnapshot();
+    enqueueEvents(events);
+  }
+}
+
+function activateOverwatch() {
+  if (!engine || !snapshot || snapshot.winner || aiBusy || uiState.selectedUnitId == null) return;
+  const events = engine.set_overwatch(uiState.selectedUnitId);
+  if (events && events.length > 0) {
+    commandHistory.push({ kind: 'overwatch', unitId: uiState.selectedUnitId });
     refreshSnapshot();
     enqueueEvents(events);
   }
@@ -456,10 +552,13 @@ function rotateSelected(delta) {
 
 function restartMatch() {
   activeAiRunId += 1;
+  replaying = false;
   setAiBusy(false);
   seedCounter += 1n;
+  matchSeed = seedCounter;
+  commandHistory = [];
   matchStats = createEmptyStats();
-  engine.reset_scenario(seedCounter, currentScenario);
+  engine.reset_scenario(matchSeed, currentScenario);
   uiState.selectedUnitId = null;
   combatLog.innerHTML = '';
   renderer.invalidateTerrainCache();
@@ -497,6 +596,7 @@ async function start() {
 
   btnEndTurn.addEventListener('click', () => {
     if (!engine || snapshot.winner || aiBusy) return;
+    commandHistory.push({ kind: 'end_turn' });
     const events = engine.end_turn();
     uiState.selectedUnitId = null;
     refreshSnapshot();
@@ -506,7 +606,14 @@ async function start() {
     }
   });
 
+  btnReplay.addEventListener('click', () => playReplay());
   btnReset.addEventListener('click', () => restartMatch());
+
+  difficultySelect.addEventListener('change', () => {
+    aiDifficulty = Number(difficultySelect.value);
+    const label = difficultySelect.options[difficultySelect.selectedIndex]?.text || 'Veterano';
+    addLog(`Dificultad de la IA: ${label}.`, 'turn');
+  });
 
   scenarioSelect.addEventListener('change', () => {
     currentScenario = Number(scenarioSelect.value) || 0;
@@ -535,6 +642,7 @@ async function start() {
     if (e.key === '3') setAmmo('SMOKE');
     if (e.key === 'q' || e.key === 'Q') rotateSelected(1);
     if (e.key === 'e' || e.key === 'E') rotateSelected(-1);
+    if (e.key === 'o' || e.key === 'O') activateOverwatch();
   });
 
   requestAnimationFrame(frame);

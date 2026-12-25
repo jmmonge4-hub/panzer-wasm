@@ -1,5 +1,6 @@
 use crate::combat::{
-    compute_effective_armor, compute_hit_zone, is_oblique_angle, resolve_shot, AmmoType, HitZone,
+    compute_effective_armor, compute_hit_zone, is_oblique_angle, penetration_at_distance,
+    resolve_shot, AmmoType, HitZone,
 };
 use crate::hex::Hex;
 use rand::SeedableRng;
@@ -13,6 +14,7 @@ pub const MAP_HEIGHT: i32 = 10;
 pub const FIRE_AP_COST: u8 = 2;
 pub const ROTATE_AP_COST: u8 = 1;
 pub const SMOKE_AP_COST: u8 = 2;
+pub const OVERWATCH_AP_COST: u8 = 2;
 pub const SMOKE_RANGE: u32 = 3;
 /// Duración en medios turnos (4 medios turnos = 2 turnos completos de ambos bandos).
 pub const SMOKE_HALF_TURNS: u8 = 4;
@@ -59,11 +61,21 @@ impl Faction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnitClass {
+    Medium,
+    Heavy,
+    Scout,
+    TankDestroyer,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tank {
     pub id: u32,
     pub name: String,
     pub faction: Faction,
+    pub unit_class: UnitClass,
+    pub has_turret: bool,
     pub pos: Hex,
     pub hull_facing: u8,
     pub turret_facing: u8,
@@ -78,6 +90,7 @@ pub struct Tank {
     pub vision_range: u32,
     pub base_damage: i32,
     pub smoke_charges: u8,
+    pub overwatch: bool,
 }
 
 impl Tank {
@@ -140,6 +153,8 @@ pub struct AttackTargetInfo {
     pub distance: u32,
     pub hit_zone: HitZone,
     pub effective_armor: u16,
+    pub estimated_penetration: u16,
+    pub pen_chance_pct: u8,
     pub oblique: bool,
 }
 
@@ -164,6 +179,16 @@ pub enum GameEvent {
         to: Hex,
         half_turns_left: u8,
         smoke_charges_left: u8,
+    },
+    OverwatchSet {
+        unit_id: u32,
+        unit_name: String,
+        ap_left: u8,
+    },
+    OverwatchTriggered {
+        attacker_id: u32,
+        attacker_name: String,
+        target_id: u32,
     },
     ShotFired {
         attacker_id: u32,
@@ -250,7 +275,9 @@ impl GameState {
                 id: 1,
                 name: "M4 Sherman".to_string(),
                 faction: Faction::Allies,
-                pos: Hex::from_offset(1, 2),
+                unit_class: UnitClass::Medium,
+                has_turret: true,
+                pos: Hex::from_offset(1, 1),
                 hull_facing: 0,
                 turret_facing: 0,
                 hp: 100,
@@ -263,12 +290,15 @@ impl GameState {
                 vision_range: 5,
                 base_damage: 35,
                 smoke_charges: 2,
+                overwatch: false,
             },
             Tank {
                 id: 2,
                 name: "M4A3E8 Easy Eight".to_string(),
                 faction: Faction::Allies,
-                pos: Hex::from_offset(1, 5),
+                unit_class: UnitClass::Medium,
+                has_turret: true,
+                pos: Hex::from_offset(1, 4),
                 hull_facing: 0,
                 turret_facing: 0,
                 hp: 105,
@@ -281,31 +311,58 @@ impl GameState {
                 vision_range: 5,
                 base_damage: 40,
                 smoke_charges: 2,
+                overwatch: false,
             },
             Tank {
                 id: 3,
-                name: "M10 Wolverine".to_string(),
+                name: "M3 Stuart".to_string(),
                 faction: Faction::Allies,
+                unit_class: UnitClass::Scout,
+                has_turret: true,
+                pos: Hex::from_offset(2, 6),
+                hull_facing: 0,
+                turret_facing: 0,
+                hp: 65,
+                max_hp: 65,
+                ap: 6,
+                max_ap: 6,
+                armor: [42, 25, 20],
+                penetration: 78,
+                attack_range: 4,
+                vision_range: 7,
+                base_damage: 24,
+                smoke_charges: 3,
+                overwatch: false,
+            },
+            Tank {
+                id: 4,
+                name: "M36 Jackson".to_string(),
+                faction: Faction::Allies,
+                unit_class: UnitClass::TankDestroyer,
+                has_turret: true,
                 pos: Hex::from_offset(1, 8),
                 hull_facing: 0,
                 turret_facing: 0,
-                hp: 80,
-                max_hp: 80,
-                ap: 5,
-                max_ap: 5,
-                armor: [50, 25, 20],
-                penetration: 135,
-                attack_range: 5,
-                vision_range: 6,
-                base_damage: 42,
+                hp: 85,
+                max_hp: 85,
+                ap: 4,
+                max_ap: 4,
+                armor: [55, 28, 22],
+                penetration: 142,
+                attack_range: 6,
+                vision_range: 5,
+                base_damage: 46,
                 smoke_charges: 2,
+                overwatch: false,
             },
             // Eje (flanco derecho, mirando al Oeste = 3)
             Tank {
-                id: 4,
+                id: 5,
                 name: "Panzer IV Ausf. H".to_string(),
                 faction: Faction::Axis,
-                pos: Hex::from_offset(10, 2),
+                unit_class: UnitClass::Medium,
+                has_turret: true,
+                pos: Hex::from_offset(10, 1),
                 hull_facing: 3,
                 turret_facing: 3,
                 hp: 95,
@@ -318,12 +375,15 @@ impl GameState {
                 vision_range: 5,
                 base_damage: 36,
                 smoke_charges: 2,
+                overwatch: false,
             },
             Tank {
-                id: 5,
+                id: 6,
                 name: "Tiger I Ausf. E".to_string(),
                 faction: Faction::Axis,
-                pos: Hex::from_offset(10, 5),
+                unit_class: UnitClass::Heavy,
+                has_turret: true,
+                pos: Hex::from_offset(10, 4),
                 hull_facing: 3,
                 turret_facing: 3,
                 hp: 140,
@@ -336,24 +396,49 @@ impl GameState {
                 vision_range: 5,
                 base_damage: 48,
                 smoke_charges: 2,
+                overwatch: false,
             },
             Tank {
-                id: 6,
-                name: "Panzer IV Ausf. G".to_string(),
+                id: 7,
+                name: "Sd.Kfz. 222".to_string(),
                 faction: Faction::Axis,
+                unit_class: UnitClass::Scout,
+                has_turret: true,
+                pos: Hex::from_offset(9, 6),
+                hull_facing: 3,
+                turret_facing: 3,
+                hp: 60,
+                max_hp: 60,
+                ap: 6,
+                max_ap: 6,
+                armor: [32, 18, 15],
+                penetration: 72,
+                attack_range: 4,
+                vision_range: 7,
+                base_damage: 22,
+                smoke_charges: 3,
+                overwatch: false,
+            },
+            Tank {
+                id: 8,
+                name: "StuG III Ausf. G".to_string(),
+                faction: Faction::Axis,
+                unit_class: UnitClass::TankDestroyer,
+                has_turret: false,
                 pos: Hex::from_offset(10, 8),
                 hull_facing: 3,
                 turret_facing: 3,
-                hp: 90,
-                max_hp: 90,
+                hp: 95,
+                max_hp: 95,
                 ap: 4,
                 max_ap: 4,
-                armor: [70, 35, 25],
-                penetration: 110,
-                attack_range: 4,
+                armor: [95, 35, 25],
+                penetration: 132,
+                attack_range: 5,
                 vision_range: 5,
-                base_damage: 34,
+                base_damage: 42,
                 smoke_charges: 2,
+                overwatch: false,
             },
         ];
 
@@ -620,6 +705,10 @@ impl GameState {
                 let hit_zone = compute_hit_zone(attacker.pos, target.pos, target.hull_facing);
                 let effective_armor = compute_effective_armor(target, hit_zone, terrain);
                 let oblique = is_oblique_angle(attacker.pos, target.pos, target.hull_facing);
+                let estimated_penetration =
+                    penetration_at_distance(attacker.penetration, dist, AmmoType::AP);
+                let pen_chance_pct =
+                    estimate_ap_pen_chance(estimated_penetration, effective_armor, oblique);
                 Some(AttackTargetInfo {
                     unit_id: target.id,
                     q: target.pos.q,
@@ -627,6 +716,8 @@ impl GameState {
                     distance: dist,
                     hit_zone,
                     effective_armor,
+                    estimated_penetration,
+                    pen_chance_pct,
                     oblique,
                 })
             })
@@ -651,35 +742,178 @@ impl GameState {
         }
 
         let (costs, prev) = self.dijkstra(&unit_clone);
-        let Some(&total_cost) = costs.get(&target) else {
+        let Some(&_total_cost) = costs.get(&target) else {
             return Vec::new();
         };
 
-        let mut path = Vec::new();
+        // Reconstruir camino desde el origen hasta el destino y verificar Emboscadas (Overwatch) paso a paso
+        let mut full_path = Vec::new();
         let mut curr = target;
-        path.push(curr);
+        full_path.push(curr);
         while let Some(&p) = prev.get(&curr) {
-            path.push(p);
+            full_path.push(p);
             curr = p;
         }
-        path.reverse();
+        full_path.reverse();
 
-        let new_facing = if path.len() >= 2 {
-            path[path.len() - 2].direction_to(path[path.len() - 1])
-        } else {
-            unit_clone.hull_facing
-        };
+        let mut actual_path = vec![full_path[0]];
+        let mut spent_ap: u8 = 0;
+        let mut new_facing = unit_clone.hull_facing;
+        let mut ambush_events: Vec<GameEvent> = Vec::new();
+        let mut destroyed_in_transit = false;
+
+        for step in full_path.windows(2) {
+            let from_h = step[0];
+            let to_h = step[1];
+            let step_cost = self
+                .tiles
+                .get(&to_h)
+                .and_then(|t| t.move_cost())
+                .unwrap_or(1);
+            spent_ap = spent_ap.saturating_add(step_cost);
+            new_facing = from_h.direction_to(to_h);
+            actual_path.push(to_h);
+
+            // Actualizar posición intermedia para evaluar Emboscadas rivales
+            {
+                let u = &mut self.units[unit_idx];
+                u.pos = to_h;
+                u.hull_facing = new_facing;
+                u.turret_facing = new_facing;
+                u.overwatch = false;
+            }
+
+            // Buscar tanques enemigos en Overwatch con rango y LoS hacia `to_h`
+            let ambushers: Vec<u32> = self
+                .units
+                .iter()
+                .filter(|e| {
+                    e.is_alive()
+                        && e.overwatch
+                        && e.faction != unit_clone.faction
+                        && e.pos.distance(to_h) > 0
+                        && e.pos.distance(to_h) <= e.attack_range
+                        && self.has_line_of_sight(e.pos, to_h)
+                })
+                .map(|e| e.id)
+                .collect();
+
+            for ambusher_id in ambushers {
+                if !self.units[unit_idx].is_alive() {
+                    destroyed_in_transit = true;
+                    break;
+                }
+                let Some(amb_idx) = self.units.iter().position(|e| e.id == ambusher_id) else {
+                    continue;
+                };
+                self.units[amb_idx].overwatch = false;
+                let ambusher = self.units[amb_idx].clone();
+                let victim = self.units[unit_idx].clone();
+
+                let turret_dir = ambusher.pos.direction_to(victim.pos);
+                self.units[amb_idx].turret_facing = turret_dir;
+                if !ambusher.has_turret {
+                    self.units[amb_idx].hull_facing = turret_dir;
+                }
+
+                let target_terrain = self
+                    .tiles
+                    .get(&victim.pos)
+                    .copied()
+                    .unwrap_or(Terrain::Plains);
+                let outcome = resolve_shot(
+                    &ambusher,
+                    &victim,
+                    target_terrain,
+                    AmmoType::AP,
+                    &mut self.rng,
+                );
+                let new_hp = (self.units[unit_idx].hp - outcome.damage).max(0);
+                self.units[unit_idx].hp = new_hp;
+
+                ambush_events.push(GameEvent::OverwatchTriggered {
+                    attacker_id: ambusher.id,
+                    attacker_name: ambusher.name.clone(),
+                    target_id: victim.id,
+                });
+                ambush_events.push(GameEvent::ShotFired {
+                    attacker_id: ambusher.id,
+                    target_id: victim.id,
+                    ammo: outcome.ammo,
+                    from: ambusher.pos,
+                    to: victim.pos,
+                    hit_zone: outcome.hit_zone,
+                    effective_armor: outcome.effective_armor,
+                    effective_penetration: outcome.effective_penetration,
+                    penetrated: outcome.penetrated,
+                    ricochet_by_angle: outcome.ricochet_by_angle,
+                    damage: outcome.damage,
+                    target_hp_after: new_hp,
+                    attacker_turret_facing: turret_dir,
+                    message: format!("¡EMBOSCADA! {}", outcome.message),
+                });
+
+                if new_hp == 0 {
+                    destroyed_in_transit = true;
+                    ambush_events.push(GameEvent::UnitDestroyed {
+                        unit_id: victim.id,
+                        pos: victim.pos,
+                        name: victim.name.clone(),
+                    });
+                    let any_mover_faction_alive = self
+                        .units
+                        .iter()
+                        .any(|u| u.faction == unit_clone.faction && u.is_alive());
+                    if !any_mover_faction_alive {
+                        self.winner = Some(ambusher.faction);
+                        ambush_events.push(GameEvent::GameOver {
+                            winner: ambusher.faction,
+                        });
+                    }
+                    break;
+                }
+            }
+
+            if destroyed_in_transit || !ambush_events.is_empty() {
+                break;
+            }
+        }
 
         let unit = &mut self.units[unit_idx];
-        unit.pos = target;
-        unit.hull_facing = new_facing;
-        unit.turret_facing = new_facing;
-        unit.ap = unit.ap.saturating_sub(total_cost);
+        unit.ap = unit.ap.saturating_sub(spent_ap);
 
-        vec![GameEvent::UnitMoved {
+        let mut events = vec![GameEvent::UnitMoved {
             unit_id,
-            path,
+            path: actual_path,
             hull_facing: new_facing,
+            ap_left: unit.ap,
+        }];
+        events.extend(ambush_events);
+        events
+    }
+
+    /// Pone un tanque en modo Emboscada (Overwatch) por 2 AP: disparará automáticamente
+    /// durante el turno enemigo si un rival entra en su rango y Línea de Visión.
+    pub fn set_overwatch(&mut self, unit_id: u32) -> Vec<GameEvent> {
+        if self.winner.is_some() {
+            return Vec::new();
+        }
+        let Some(unit) = self.units.iter_mut().find(|u| {
+            u.id == unit_id
+                && u.is_alive()
+                && u.faction == self.active_faction
+                && u.ap >= OVERWATCH_AP_COST
+                && !u.overwatch
+        }) else {
+            return Vec::new();
+        };
+
+        unit.overwatch = true;
+        unit.ap = unit.ap.saturating_sub(OVERWATCH_AP_COST);
+
+        vec![GameEvent::OverwatchSet {
+            unit_id,
+            unit_name: unit.name.clone(),
             ap_left: unit.ap,
         }]
     }
@@ -814,6 +1048,9 @@ impl GameState {
 
         let turret_dir = attacker.pos.direction_to(target.pos);
         self.units[attacker_idx].turret_facing = turret_dir;
+        if !attacker.has_turret {
+            self.units[attacker_idx].hull_facing = turret_dir;
+        }
         self.units[attacker_idx].ap = self.units[attacker_idx].ap.saturating_sub(FIRE_AP_COST);
 
         let new_hp = (self.units[target_idx].hp - outcome.damage).max(0);
@@ -873,6 +1110,7 @@ impl GameState {
         for unit in &mut self.units {
             if unit.is_alive() && unit.faction == self.active_faction {
                 unit.ap = unit.max_ap;
+                unit.overwatch = false;
             }
         }
 
@@ -887,6 +1125,28 @@ impl GameState {
             active_faction: self.active_faction,
         }]
     }
+}
+
+/// Estima el porcentaje de penetración de un proyectil AP considerando la dispersión ±12%
+/// y el 22% de riesgo de rebote en ángulos oblicuos (salvo sobrepenetración >= 1.4x).
+fn estimate_ap_pen_chance(est_pen: u16, eff_armor: u16, oblique: bool) -> u8 {
+    let min_pen = est_pen as f64 * 0.88;
+    let max_pen = est_pen as f64 * 1.12;
+    let armor = eff_armor as f64;
+    let raw_prob = if armor <= min_pen {
+        1.0
+    } else if armor >= max_pen {
+        0.0
+    } else {
+        (max_pen - armor) / (max_pen - min_pen)
+    };
+    let overmatch = est_pen as f64 >= armor * 1.4;
+    let adjusted = if oblique && !overmatch {
+        raw_prob * 0.78
+    } else {
+        raw_prob
+    };
+    (adjusted * 100.0).round().clamp(0.0, 100.0) as u8
 }
 
 /// Mapas tácticos 12x10 por escenario:
@@ -948,22 +1208,41 @@ mod tests {
     fn test_deterministic_combat_and_he() {
         let mut s1 = GameState::new(12345);
         let mut s2 = GameState::new(12345);
-        // Colocar atacante en campo abierto frente al objetivo (sin bosque intermedio)
-        s1.units[0].pos = Hex::from_offset(8, 5);
-        s2.units[0].pos = Hex::from_offset(8, 5);
+        // Colocar atacante (id 1) en campo abierto frente al Tiger I (id 6 en col 10, row 4)
+        s1.units[0].pos = Hex::from_offset(8, 4);
+        s2.units[0].pos = Hex::from_offset(8, 4);
 
-        let e1 = s1.fire_at(1, 5, AmmoType::AP);
-        let e2 = s2.fire_at(1, 5, AmmoType::AP);
+        let e1 = s1.fire_at(1, 6, AmmoType::AP);
+        let e2 = s2.fire_at(1, 6, AmmoType::AP);
         assert_eq!(format!("{:?}", e1), format!("{:?}", e2));
 
         // HE siempre inflige daño incluso al blindaje frontal del Tiger I
-        let he_events = s1.fire_at(1, 5, AmmoType::HE);
+        let he_events = s1.fire_at(1, 6, AmmoType::HE);
         assert!(!he_events.is_empty());
         if let GameEvent::ShotFired { damage, .. } = &he_events[0] {
             assert!(*damage > 0);
         } else {
             panic!("Se esperaba ShotFired");
         }
+    }
+
+    #[test]
+    fn test_overwatch_ambush_triggers_on_enemy_move() {
+        let mut state = GameState::new(99);
+        // Poner al M4A3E8 (id 2) en el centro en Overwatch
+        state.units[1].pos = Hex::from_offset(5, 5);
+        let ow = state.set_overwatch(2);
+        assert_eq!(ow.len(), 1);
+
+        // Pasar turno al Eje y mover el Panzer IV (id 5) dentro del alcance/LoS del M4A3E8
+        state.end_turn();
+        state.units[4].pos = Hex::from_offset(9, 5);
+        let evs = state.move_unit(5, Hex::from_offset(7, 5));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, GameEvent::OverwatchTriggered { .. })),
+            "La emboscada debe dispararse cuando el enemigo entra en rango"
+        );
     }
 
     #[test]
@@ -980,9 +1259,9 @@ mod tests {
     #[test]
     fn test_smoke_blocks_los_and_expires_after_two_full_turns() {
         let mut state = GameState::new(42);
-        let from = Hex::from_offset(1, 5);
-        let smoke_hex = Hex::from_offset(2, 5);
-        let target = Hex::from_offset(4, 5);
+        let from = Hex::from_offset(1, 4);
+        let smoke_hex = Hex::from_offset(2, 4);
+        let target = Hex::from_offset(4, 4);
 
         assert!(state.has_line_of_sight(from, target));
         let evs = state.deploy_smoke(2, smoke_hex);

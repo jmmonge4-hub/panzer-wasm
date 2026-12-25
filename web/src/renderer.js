@@ -115,6 +115,9 @@ export class BattlefieldRenderer {
     // 3b. Capa de nubes de humo táctico (bloquean Línea de Visión)
     this.drawSmokeClouds(snapshot, now);
 
+    // 3c. Vista previa de tiro (línea de mira + tooltip de penetración al pasar el ratón)
+    this.drawHoverAimPreview(snapshot, uiState);
+
     // 4. Capa de proyectiles, explosiones y texto flotante
     this.drawEffects(animations, now);
   }
@@ -268,7 +271,10 @@ export class BattlefieldRenderer {
     const ctx = this.ctx;
     const s = this.hexSize;
     const isAllies = unit.faction === 'Allies';
-    const isHeavy = unit.name.includes('Tiger');
+    const isHeavy = unit.unit_class === 'Heavy';
+    const isScout = unit.unit_class === 'Scout';
+    const isTD = unit.unit_class === 'TankDestroyer';
+    const hasTurret = unit.has_turret !== false;
 
     // Anillo de selección
     if (isSelected) {
@@ -278,11 +284,11 @@ export class BattlefieldRenderer {
       ctx.stroke();
     }
 
-    const hullColor = isAllies ? '#4b7346' : isHeavy ? '#6e6a5c' : '#5c6670';
+    const hullColor = isAllies ? '#4b7346' : isHeavy ? '#6e6a5c' : isTD ? '#635e54' : '#5c6670';
     const hullBorder = isAllies ? '#253b22' : '#2d3136';
     const turretColor = isAllies ? '#5d8c57' : isHeavy ? '#858070' : '#717d8a';
-    const hullLen = s * (isHeavy ? 0.92 : 0.82);
-    const hullWid = s * (isHeavy ? 0.62 : 0.54);
+    const hullLen = s * (isHeavy ? 0.94 : isScout ? 0.66 : isTD ? 0.86 : 0.82);
+    const hullWid = s * (isHeavy ? 0.64 : isScout ? 0.44 : 0.54);
 
     // Chasis y orugas (rotados según hull_facing)
     ctx.save();
@@ -304,9 +310,26 @@ export class BattlefieldRenderer {
     ctx.strokeStyle = hullBorder;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.roundRect(-hullLen / 2, -hullWid * 0.38, hullLen, hullWid * 0.76, 3);
+    ctx.roundRect(-hullLen / 2, -hullWid * 0.38, hullLen, hullWid * 0.76, isScout ? 5 : 3);
     ctx.fill();
     ctx.stroke();
+
+    // Casamata fija para cazacarros sin torreta (ej. StuG III)
+    if (!hasTurret) {
+      const barrelLen = s * 0.84;
+      ctx.fillStyle = '#24292e';
+      ctx.fillRect(hullLen * 0.1, -s * 0.05, barrelLen * 0.82, s * 0.1);
+      ctx.fillStyle = '#15181c';
+      ctx.fillRect(hullLen * 0.1 + barrelLen * 0.72, -s * 0.075, s * 0.1, s * 0.15);
+
+      ctx.fillStyle = turretColor;
+      ctx.strokeStyle = hullBorder;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-hullLen * 0.26, -hullWid * 0.3, hullLen * 0.52, hullWid * 0.6, 2);
+      ctx.fill();
+      ctx.stroke();
+    }
 
     // Indicador frontal del chasis (blindaje frontal)
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
@@ -320,34 +343,46 @@ export class BattlefieldRenderer {
     ctx.restore();
 
     // Torreta y cañón (rotados independientemente según turret_facing)
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(turretAngle);
+    if (hasTurret) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(turretAngle);
 
-    // Cañón
-    const barrelLen = s * (isHeavy ? 0.78 : 0.66);
-    ctx.fillStyle = '#2a2f34';
-    ctx.fillRect(0, -s * 0.055, barrelLen, s * 0.11);
-    ctx.fillStyle = '#181c20';
-    ctx.fillRect(barrelLen - s * 0.1, -s * 0.08, s * 0.1, s * 0.16);
+      const barrelLen = s * (isHeavy ? 0.78 : isTD ? 0.82 : isScout ? 0.52 : 0.66);
+      ctx.fillStyle = '#2a2f34';
+      ctx.fillRect(0, -s * 0.055, barrelLen, s * 0.11);
+      ctx.fillStyle = '#181c20';
+      ctx.fillRect(barrelLen - s * 0.1, -s * 0.08, s * 0.1, s * 0.16);
 
-    // Torreta
-    const turretR = s * (isHeavy ? 0.25 : 0.21);
-    ctx.fillStyle = turretColor;
-    ctx.strokeStyle = hullBorder;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(-s * 0.03, 0, turretR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+      const turretR = s * (isHeavy ? 0.25 : isScout ? 0.17 : 0.21);
+      ctx.fillStyle = turretColor;
+      ctx.strokeStyle = hullBorder;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(-s * 0.03, 0, turretR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-    // Emblema de facción en la torreta
-    ctx.fillStyle = isAllies ? 'rgba(255,255,255,0.85)' : 'rgba(22,22,22,0.85)';
-    ctx.beginPath();
-    ctx.arc(-s * 0.03, 0, s * 0.06, 0, Math.PI * 2);
-    ctx.fill();
+      ctx.fillStyle = isAllies ? 'rgba(255,255,255,0.85)' : 'rgba(22,22,22,0.85)';
+      ctx.beginPath();
+      ctx.arc(-s * 0.03, 0, s * 0.06, 0, Math.PI * 2);
+      ctx.fill();
 
-    ctx.restore();
+      ctx.restore();
+    }
+
+    // Insignia de Emboscada (Overwatch)
+    if (unit.overwatch) {
+      ctx.fillStyle = 'rgba(217, 164, 65, 0.92)';
+      ctx.beginPath();
+      ctx.arc(cx - s * 0.46, cy - s * 0.42, s * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#161410';
+      ctx.font = `800 ${Math.max(8, Math.round(s * 0.22))}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('OW', cx - s * 0.46, cy - s * 0.42);
+    }
 
     // Barra de vida
     const barW = s * 0.92;
@@ -433,6 +468,69 @@ export class BattlefieldRenderer {
       ctx.textBaseline = 'middle';
       ctx.fillText(`${fullTurns}t`, x, y);
     }
+  }
+
+  drawHoverAimPreview(snapshot, uiState) {
+    if (uiState.selectedUnitId == null || !uiState.hoverHex || uiState.ammo === 'SMOKE') return;
+    const target = uiState.attackable.find(
+      (t) => t.q === uiState.hoverHex.q && t.r === uiState.hoverHex.r
+    );
+    if (!target) return;
+
+    const attacker = snapshot.units.find((u) => u.id === uiState.selectedUnitId && u.hp > 0);
+    if (!attacker) return;
+
+    const ctx = this.ctx;
+    const from = hexToPixel(attacker.pos.q, attacker.pos.r, this.hexSize, this.originX, this.originY);
+    const to = hexToPixel(target.q, target.r, this.hexSize, this.originX, this.originY);
+
+    // Línea punteada de puntería
+    ctx.save();
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = uiState.ammo === 'HE' ? 'rgba(255, 165, 95, 0.9)' : 'rgba(255, 105, 105, 0.9)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.restore();
+
+    // Tarjeta flotante de vista previa de combate
+    const zoneEs =
+      target.hit_zone === 'Rear'
+        ? 'Trasero'
+        : target.hit_zone === 'Side'
+          ? 'Lateral'
+          : 'Frontal';
+    const isHE = uiState.ammo === 'HE';
+    const line1 = `${zoneEs} · Blindaje ${target.effective_armor} mm`;
+    const line2 = isHE
+      ? `HE: Daño seguro (sin rebote)`
+      : `AP Pen ~${target.estimated_penetration} mm · ${target.pen_chance_pct}%${target.oblique ? ' (∠ oblicuo)' : ''}`;
+
+    const boxW = 204;
+    const boxH = 44;
+    let bx = to.x - boxW / 2;
+    let by = to.y - this.hexSize - boxH - 8;
+    if (by < 10) by = to.y + this.hexSize + 10;
+    bx = Math.max(10, Math.min(this.width - boxW - 10, bx));
+
+    ctx.fillStyle = 'rgba(14, 18, 22, 0.93)';
+    ctx.strokeStyle = isHE ? '#e0763c' : '#e05252';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, boxW, boxH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#e6eaee';
+    ctx.font = '700 11px sans-serif';
+    ctx.fillText(line1, bx + 9, by + 7);
+    ctx.fillStyle = isHE ? '#ffb88c' : target.pen_chance_pct >= 60 ? '#7ee098' : '#ffd166';
+    ctx.font = '600 11px sans-serif';
+    ctx.fillText(line2, bx + 9, by + 23);
   }
 
   drawEffects(animations, now) {

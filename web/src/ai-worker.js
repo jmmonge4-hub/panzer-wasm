@@ -10,12 +10,12 @@ async function ensureInit() {
 }
 
 self.addEventListener('message', async (event) => {
-  const { type, state, seed, requestId } = event.data || {};
+  const { type, state, seed, difficulty, requestId } = event.data || {};
   if (type !== 'COMPUTE_TURN') return;
 
   try {
     await ensureInit();
-    const commands = compute_ai_turn(state, BigInt(seed || 1944));
+    const commands = compute_ai_turn(state, BigInt(seed || 1944), Number(difficulty ?? 1));
     self.postMessage({ type: 'AI_PLAN', requestId, commands: commands || [] });
   } catch (err) {
     self.postMessage({

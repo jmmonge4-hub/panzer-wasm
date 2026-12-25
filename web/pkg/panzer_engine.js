@@ -135,6 +135,14 @@ export class GameEngine {
         const ret = wasm.gameengine_rotate_hull(this.__wbg_ptr, unit_id, delta);
         return ret;
     }
+    /**
+     * @param {number} unit_id
+     * @returns {any}
+     */
+    set_overwatch(unit_id) {
+        const ret = wasm.gameengine_set_overwatch(this.__wbg_ptr, unit_id);
+        return ret;
+    }
 }
 if (Symbol.dispose) GameEngine.prototype[Symbol.dispose] = GameEngine.prototype.free;
 
@@ -143,10 +151,11 @@ if (Symbol.dispose) GameEngine.prototype[Symbol.dispose] = GameEngine.prototype.
  * en Rust sin bloquear los 60 FPS del hilo principal del Canvas.
  * @param {any} state_val
  * @param {bigint} seed
+ * @param {number} difficulty
  * @returns {any}
  */
-export function compute_ai_turn(state_val, seed) {
-    const ret = wasm.compute_ai_turn(state_val, seed);
+export function compute_ai_turn(state_val, seed, difficulty) {
+    const ret = wasm.compute_ai_turn(state_val, seed, difficulty);
     return ret;
 }
 function __wbg_get_imports() {

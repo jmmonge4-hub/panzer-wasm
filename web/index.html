@@ -45,6 +45,26 @@
       width: 100%;
       height: 100%;
       cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    @media (max-width: 820px) {
+      body {
+        flex-direction: column;
+        height: 100dvh;
+        overflow-y: auto;
+      }
+      #board-container {
+        flex: none;
+        height: 56dvh;
+        min-height: 300px;
+      }
+      #hud {
+        width: 100%;
+        border-left: none;
+        border-top: 1px solid var(--panel-border);
+        overflow-y: visible;
+      }
     }
 
     #victory-banner {
@@ -335,6 +355,36 @@
       cursor: not-allowed;
     }
 
+    .overwatch-btn {
+      width: 100%;
+      margin-top: 8px;
+      background: rgba(217, 164, 65, 0.16);
+      color: #f3c96b;
+      border: 1px solid rgba(217, 164, 65, 0.55);
+      padding: 7px 10px;
+      font-size: 0.78rem;
+    }
+
+    .overwatch-btn:hover:not(:disabled) {
+      background: rgba(217, 164, 65, 0.28);
+    }
+
+    .overwatch-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    #btn-replay {
+      flex: 0 0 auto;
+      background: #242b33;
+      color: var(--text);
+      border-color: var(--panel-border);
+    }
+
+    #btn-replay:hover {
+      background: #2f3842;
+    }
+
     .unit-name {
       font-size: 1rem;
       font-weight: 700;
@@ -491,6 +541,7 @@
       </div>
       <div class="btn-row">
         <button id="btn-end-turn">Fin de Turno</button>
+        <button id="btn-replay" title="Ver repetición de la batalla">▶</button>
         <button id="btn-reset" title="Reiniciar partida">↺</button>
       </div>
       <div class="ammo-toggle" role="group" aria-label="Tipo de munición">
@@ -499,11 +550,15 @@
         <button id="btn-ammo-smoke" class="ammo-btn" title="Granada de humo: bloquea Línea de Visión 2 turnos (Tecla 3 / 2 AP)">[3] Humo</button>
       </div>
       <div class="mode-row">
-        <span>Oponente Eje</span>
         <label>
           <input type="checkbox" id="toggle-ai" checked />
-          IA automática
+          IA Eje
         </label>
+        <select id="difficulty-select" aria-label="Dificultad de la IA" style="background:#1b2128;color:var(--text);border:1px solid #2c353d;border-radius:6px;padding:4px 6px;font-size:0.75rem;">
+          <option value="0">Recluta</option>
+          <option value="1" selected>Veterano</option>
+          <option value="2">Mariscal</option>
+        </select>
       </div>
       <div class="scenario-row">
         <select id="scenario-select" aria-label="Escenario">

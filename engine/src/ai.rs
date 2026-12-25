@@ -1,6 +1,9 @@
-use crate::combat::{compute_effective_armor, compute_hit_zone, is_oblique_angle, penetration_at_distance, AmmoType, HitZone};
+use crate::combat::{
+    compute_effective_armor, compute_hit_zone, is_oblique_angle, penetration_at_distance, AmmoType,
+    HitZone,
+};
 use crate::hex::Hex;
-use crate::state::{GameState, Tank, Terrain, FIRE_AP_COST, SMOKE_AP_COST};
+use crate::state::{GameState, Tank, Terrain, FIRE_AP_COST, OVERWATCH_AP_COST, SMOKE_AP_COST};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -9,11 +12,14 @@ pub enum AiCommand {
     Move { unit_id: u32, q: i32, r: i32 },
     Fire { attacker_id: u32, target_id: u32, ammo: AmmoType },
     Smoke { unit_id: u32, q: i32, r: i32 },
+    Overwatch { unit_id: u32 },
 }
 
-/// Planifica todas las acciones de la facción activa (movimientos, flanqueos, coberturas y disparos)
-/// simulando cada paso sobre `state` para evitar colisiones o sobredisparos.
-pub fn plan_turn(state: &mut GameState) -> Vec<AiCommand> {
+/// Planifica todas las acciones de la facción activa según dificultad:
+/// 0 = Recluta (menos agresiva, sin humo ni emboscadas)
+/// 1 = Veterano (equilibrada, busca cobertura, flanqueos y humo defensivo)
+/// 2 = Mariscal (flanqueos óptimos, humo defensivo y emboscadas Overwatch)
+pub fn plan_turn(state: &mut GameState, difficulty: u8) -> Vec<AiCommand> {
     if state.winner.is_some() {
         return Vec::new();
     }
@@ -32,8 +38,8 @@ pub fn plan_turn(state: &mut GameState) -> Vec<AiCommand> {
         if state.winner.is_some() {
             break;
         }
-        // 1. Evaluar si conviene moverse antes de disparar (flanquear, ganar cobertura o acercarse)
-        if let Some(best_move) = choose_best_move(state, unit_id) {
+        // 1. Evaluar si conviene moverse antes de disparar
+        if let Some(best_move) = choose_best_move(state, unit_id, difficulty) {
             let events = state.move_unit(unit_id, best_move);
             if !events.is_empty() {
                 commands.push(AiCommand::Move {
@@ -49,7 +55,7 @@ pub fn plan_turn(state: &mut GameState) -> Vec<AiCommand> {
             if state.winner.is_some() {
                 break;
             }
-            let Some((target_id, ammo)) = choose_best_shot(state, unit_id) else {
+            let Some((target_id, ammo)) = choose_best_shot(state, unit_id, difficulty) else {
                 break;
             };
             let events = state.fire_at(unit_id, target_id, ammo);
@@ -63,26 +69,43 @@ pub fn plan_turn(state: &mut GameState) -> Vec<AiCommand> {
             });
         }
 
-        // 3. Humo defensivo: si el tanque está gravemente dañado, tiene humo y AP, y un enemigo lo ve
-        if let Some(u) = state.units.iter().find(|u| u.id == unit_id && u.is_alive()) {
-            let damaged = u.hp * 2 <= u.max_hp;
-            if damaged && u.smoke_charges > 0 && u.ap >= SMOKE_AP_COST && !state.has_smoke_at(u.pos)
-            {
-                let pos = u.pos;
-                let exposed = state.units.iter().any(|e| {
-                    e.is_alive()
-                        && e.faction != u.faction
-                        && e.pos.distance(pos) <= e.attack_range
-                        && state.has_line_of_sight(e.pos, pos)
-                });
-                if exposed {
-                    let evs = state.deploy_smoke(unit_id, pos);
+        // 3. Humo defensivo (Veterano y Mariscal)
+        if difficulty >= 1 {
+            if let Some(u) = state.units.iter().find(|u| u.id == unit_id && u.is_alive()) {
+                let damaged = u.hp * 2 <= u.max_hp;
+                if damaged
+                    && u.smoke_charges > 0
+                    && u.ap >= SMOKE_AP_COST
+                    && !state.has_smoke_at(u.pos)
+                {
+                    let pos = u.pos;
+                    let exposed = state.units.iter().any(|e| {
+                        e.is_alive()
+                            && e.faction != u.faction
+                            && e.pos.distance(pos) <= e.attack_range
+                            && state.has_line_of_sight(e.pos, pos)
+                    });
+                    if exposed {
+                        let evs = state.deploy_smoke(unit_id, pos);
+                        if !evs.is_empty() {
+                            commands.push(AiCommand::Smoke {
+                                unit_id,
+                                q: pos.q,
+                                r: pos.r,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Emboscada Overwatch (solo Mariscal) si sobran AP y no hay blancos actuales
+        if difficulty >= 2 {
+            if let Some(u) = state.units.iter().find(|u| u.id == unit_id && u.is_alive()) {
+                if u.ap >= OVERWATCH_AP_COST && !u.overwatch {
+                    let evs = state.set_overwatch(unit_id);
                     if !evs.is_empty() {
-                        commands.push(AiCommand::Smoke {
-                            unit_id,
-                            q: pos.q,
-                            r: pos.r,
-                        });
+                        commands.push(AiCommand::Overwatch { unit_id });
                     }
                 }
             }
@@ -92,7 +115,7 @@ pub fn plan_turn(state: &mut GameState) -> Vec<AiCommand> {
     commands
 }
 
-fn choose_best_move(state: &GameState, unit_id: u32) -> Option<Hex> {
+fn choose_best_move(state: &GameState, unit_id: u32, difficulty: u8) -> Option<Hex> {
     let unit = state.units.iter().find(|u| u.id == unit_id && u.is_alive())?.clone();
     if unit.ap == 0 {
         return None;
@@ -111,13 +134,12 @@ fn choose_best_move(state: &GameState, unit_id: u32) -> Option<Hex> {
         .cloned()
         .collect();
 
-    // Candidatos: quedarse en la posición actual (coste 0) o moverse a un hexágono alcanzable
     let mut best_hex: Option<Hex> = None;
-    let mut best_score = score_position(state, &unit, unit.pos, 0, &visible_enemies);
+    let mut best_score = score_position(state, &unit, unit.pos, 0, &visible_enemies, difficulty);
 
     for candidate in reachable {
         let hex = Hex::new(candidate.q, candidate.r);
-        let score = score_position(state, &unit, hex, candidate.cost, &visible_enemies);
+        let score = score_position(state, &unit, hex, candidate.cost, &visible_enemies, difficulty);
         if score > best_score + 0.5 {
             best_score = score;
             best_hex = Some(hex);
@@ -133,15 +155,21 @@ fn score_position(
     pos: Hex,
     move_cost: u8,
     visible_enemies: &[Tank],
+    difficulty: u8,
 ) -> f64 {
     let terrain = state.tiles.get(&pos).copied().unwrap_or(Terrain::Plains);
     let ap_left = unit.ap.saturating_sub(move_cost);
     let mut score = 0.0;
 
-    // Cobertura táctica del terreno
+    let cover_weight = match difficulty {
+        0 => 0.4,
+        1 => 1.0,
+        _ => 1.35,
+    };
+
     score += match terrain {
-        Terrain::Forest => 18.0,
-        Terrain::Hill => 14.0,
+        Terrain::Forest => 18.0 * cover_weight,
+        Terrain::Hill => 14.0 * cover_weight,
         Terrain::Plains => 0.0,
         Terrain::Water => -1000.0,
     };
@@ -160,7 +188,7 @@ fn score_position(
                 && dist <= unit.attack_range
                 && state.has_line_of_sight(pos, enemy.pos)
             {
-                let shot_val = evaluate_shot_value(state, unit, pos, enemy).0;
+                let shot_val = evaluate_shot_value(state, unit, pos, enemy, difficulty).0;
                 if shot_val > best_shot_value {
                     best_shot_value = shot_val;
                 }
@@ -170,28 +198,23 @@ fn score_position(
         if best_shot_value > 0.0 {
             score += 45.0 + best_shot_value;
         } else {
-            // Acercarse a un rango óptimo de disparo (3-4 hexes)
             score -= (min_dist as f64 - 3.0).abs() * 8.0;
         }
     } else {
-        // Sin enemigos visibles: avanzar tácticamente hacia el centro-oeste (hacia los Aliados)
-        // En coordenadas axiales, q + r/2 corresponde a la columna visual (menor = más al oeste)
         let col_approx = pos.q as f64 + (pos.r as f64) * 0.5;
         let current_col = unit.pos.q as f64 + (unit.pos.r as f64) * 0.5;
         let progress_west = current_col - col_approx;
-        score += progress_west * 12.0;
+        score += progress_west * if difficulty == 0 { 8.0 } else { 12.0 };
 
-        // Evitar pegarse demasiado a los bordes superior/inferior
         let center_row_dist = (pos.r as f64 - 4.5).abs();
         score -= center_row_dist * 1.5;
     }
 
-    // Penalizar ligeramente moverse si no mejora la situación
     score -= (move_cost as f64) * 0.8;
     score
 }
 
-fn choose_best_shot(state: &GameState, unit_id: u32) -> Option<(u32, AmmoType)> {
+fn choose_best_shot(state: &GameState, unit_id: u32, difficulty: u8) -> Option<(u32, AmmoType)> {
     let attacker = state.units.iter().find(|u| u.id == unit_id && u.is_alive())?;
     if attacker.ap < FIRE_AP_COST {
         return None;
@@ -207,7 +230,7 @@ fn choose_best_shot(state: &GameState, unit_id: u32) -> Option<(u32, AmmoType)> 
         let Some(enemy) = state.units.iter().find(|u| u.id == t_info.unit_id && u.is_alive()) else {
             continue;
         };
-        let (val, ammo) = evaluate_shot_value(state, attacker, attacker.pos, enemy);
+        let (val, ammo) = evaluate_shot_value(state, attacker, attacker.pos, enemy, difficulty);
         if best.map_or(true, |(_, _, best_val)| val > best_val) {
             best = Some((enemy.id, ammo, val));
         }
@@ -216,12 +239,12 @@ fn choose_best_shot(state: &GameState, unit_id: u32) -> Option<(u32, AmmoType)> 
     best.map(|(id, ammo, _)| (id, ammo))
 }
 
-/// Devuelve `(puntuación_táctica, munición_recomendada)` para un disparo desde `from_pos` a `enemy`.
 fn evaluate_shot_value(
     state: &GameState,
     attacker: &Tank,
     from_pos: Hex,
     enemy: &Tank,
+    difficulty: u8,
 ) -> (f64, AmmoType) {
     let dist = from_pos.distance(enemy.pos);
     let terrain = state.tiles.get(&enemy.pos).copied().unwrap_or(Terrain::Plains);
@@ -230,14 +253,21 @@ fn evaluate_shot_value(
     let oblique = is_oblique_angle(from_pos, enemy.pos, enemy.hull_facing);
 
     let ap_pen = penetration_at_distance(attacker.penetration, dist, AmmoType::AP);
+    let flank_scale = match difficulty {
+        0 => 0.4,
+        1 => 1.0,
+        _ => 1.5,
+    };
     let zone_bonus = match zone {
-        HitZone::Rear => 45.0,
-        HitZone::Side => 25.0,
+        HitZone::Rear => 45.0 * flank_scale,
+        HitZone::Side => 25.0 * flank_scale,
         HitZone::Front => 5.0,
     };
 
-    // Elegir AP si penetra con solvencia; usar HE si el blindaje es demasiado grueso o el enemigo está casi muerto
-    let ammo = if (ap_pen as f64) >= (eff_armor as f64) * 0.95 && !(oblique && enemy.hp <= 15) {
+    // En Recluta siempre dispara AP; en Veterano/Mariscal alterna AP/HE inteligentemente
+    let ammo = if difficulty == 0 {
+        AmmoType::AP
+    } else if (ap_pen as f64) >= (eff_armor as f64) * 0.95 && !(oblique && enemy.hp <= 15) {
         AmmoType::AP
     } else {
         AmmoType::HE
@@ -248,8 +278,11 @@ fn evaluate_shot_value(
         AmmoType::HE => 10.0,
     };
 
-    // Priorizar rematar enemigos con poca vida
-    let finish_bonus = if enemy.hp <= attacker.base_damage { 35.0 } else { 0.0 };
+    let finish_bonus = if enemy.hp <= attacker.base_damage {
+        if difficulty >= 2 { 50.0 } else { 30.0 }
+    } else {
+        0.0
+    };
 
     let score = 20.0 + zone_bonus + pen_margin + finish_bonus - (dist as f64) * 2.0;
     (score, ammo)
@@ -264,7 +297,10 @@ mod tests {
     fn test_ai_plans_turn_for_axis() {
         let mut state = GameState::new(42);
         state.active_faction = Faction::Axis;
-        let cmds = plan_turn(&mut state);
-        assert!(!cmds.is_empty(), "La IA del Eje debe emitir comandos de avance o ataque");
+        let cmds = plan_turn(&mut state, 2);
+        assert!(
+            !cmds.is_empty(),
+            "La IA del Eje debe emitir comandos de avance, ataque o emboscada"
+        );
     }
 }

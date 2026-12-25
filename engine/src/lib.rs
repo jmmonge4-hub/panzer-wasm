@@ -84,6 +84,11 @@ impl GameEngine {
         to_js(&events)
     }
 
+    pub fn set_overwatch(&mut self, unit_id: u32) -> JsValue {
+        let events = self.state.set_overwatch(unit_id);
+        to_js(&events)
+    }
+
     pub fn fire_at(&mut self, attacker_id: u32, target_id: u32, ammo: &str) -> JsValue {
         let ammo_type = match ammo {
             "HE" | "he" => AmmoType::HE,
@@ -102,11 +107,11 @@ impl GameEngine {
 /// Función ejecutada dentro del Web Worker (`ai-worker.js`) para planificar el turno de la IA
 /// en Rust sin bloquear los 60 FPS del hilo principal del Canvas.
 #[wasm_bindgen]
-pub fn compute_ai_turn(state_val: JsValue, seed: u64) -> JsValue {
+pub fn compute_ai_turn(state_val: JsValue, seed: u64, difficulty: u8) -> JsValue {
     let Ok(dto) = serde_wasm_bindgen::from_value::<AiStateDto>(state_val) else {
         return to_js(&Vec::<ai::AiCommand>::new());
     };
     let mut temp_state = GameState::from_ai_state(dto, seed);
-    let commands = ai::plan_turn(&mut temp_state);
+    let commands = ai::plan_turn(&mut temp_state, difficulty);
     to_js(&commands)
 }
