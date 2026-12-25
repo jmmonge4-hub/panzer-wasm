@@ -441,7 +441,7 @@ function updateAnimations(now) {
     const segs = m.points.length - 1;
     if (segs <= 0) return false;
     const totalMs = segs * m.stepMs;
-    const elapsed = now - m.start;
+    const elapsed = Math.max(0, now - m.start);
     if (elapsed >= totalMs) return false;
 
     const segFloat = elapsed / m.stepMs;
